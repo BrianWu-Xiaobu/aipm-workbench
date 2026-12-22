@@ -1,0 +1,3 @@
+interface:
+  display_name: "Aipm Eval Judge"
+  short_description: "Evaluate model and agent outputs against rubrics and tool traces"

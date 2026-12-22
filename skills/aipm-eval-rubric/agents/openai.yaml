@@ -1,0 +1,3 @@
+interface:
+  display_name: "Aipm Eval Rubric"
+  short_description: "Formulate and self-check 5-level evaluation rubrics and red lines"

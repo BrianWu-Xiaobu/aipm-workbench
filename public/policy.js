@@ -17,6 +17,33 @@ const aliases = new Map(
 for (const label of ["资料缺失", "资料缺失题", "信息缺失", "信息缺失题"])
   aliases.set(label, "信息不足");
 
+export function validateScale(scale) {
+  if (!Array.isArray(scale) || scale.length !== 5)
+    throw Error("评分标准格式不完整，须提供 5 个分档");
+  const clean = scale.map((s) => {
+    if (typeof s !== "string")
+      throw Error("评分标准分档须为文字说明，不能使用数字或非文本格式");
+    const t = s.trim();
+    if (!t) throw Error("评分标准分档不能为空，请补全 5 档具体表现");
+    if (/^[+-]?\d+(?:\.\d+)?(?:\s*分)?$/.test(t))
+      throw Error("评分标准分档须填写具体表现，不能仅填数字或分值");
+    return t;
+  });
+  if (new Set(clean).size !== 5)
+    throw Error("评分标准 5 个分档不能重复，请区分各档表现");
+  return clean;
+}
+export function validatePlan(o) {
+  if (!o || typeof o !== "object" || Array.isArray(o))
+    throw Error("生成格式不完整，请重试");
+  const goal = typeof o.goal === "string" ? o.goal.trim() : "";
+  const rules = typeof o.rules === "string" ? o.rules.trim() : "";
+  if (!goal || !rules) throw Error("生成格式不完整，请重试");
+  const scale = validateScale(o.scale);
+  const prompt = typeof o.prompt === "string" ? o.prompt : "";
+  return { ...o, goal, rules, scale, prompt };
+}
+
 export function normalizeCase(q, where = "用例") {
   if (!q || typeof q !== "object" || Array.isArray(q))
     throw Error(where + " 应为用例对象");
@@ -35,6 +62,25 @@ export function normalizeCase(q, where = "用例") {
   const result = { ...q, type };
   for (const k of ["input", "key", "next", "ban", "forbid"])
     if (k in result) result[k] = result[k].trim();
+  if (result.ban) {
+    const bans = new Set(
+      result.ban
+        .split(/\s*[|｜]\s*/)
+        .map((s) => s.trim())
+        .filter(Boolean),
+    );
+    for (const field of [result.key, result.next]) {
+      if (!field) continue;
+      for (const group of field.split(/\s*&&\s*/).filter(Boolean)) {
+        const opts = group
+          .split(/\s*[|｜]\s*/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (opts.length && opts.every((o) => bans.has(o)))
+          throw Error(where + " 判分要点与禁用红线冲突，无法同时满足");
+      }
+    }
+  }
   return result;
 }
 export function validateCases(cases, source = "题库") {

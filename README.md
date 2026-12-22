@@ -128,6 +128,7 @@ agent.cjs → agent.mjs → agent.js → index.cjs → index.mjs → index.js �
 | 组件 | 职责 |
 | --- | --- |
 | [提示词 Skill](skills/aipm-prompt/SKILL.md) · [PRD Skill](skills/aipm-prd/SKILL.md) | 定义在线写作的输入要求和文档结构 |
+| [标准制定 Skill](skills/aipm-eval-rubric/SKILL.md) · [题集构建 Skill](skills/aipm-eval-dataset/SKILL.md) · [匿名评审 Skill](skills/aipm-eval-judge/SKILL.md) | 制定五档标准与反例自检、构建四类均衡无冲突题集、依据证据抗注入判分 |
 | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) · [运行配置](runtime/aipm.yml) | 在线生成时可通过 PTC 检查题目重复和分布。采用只读策略，关闭 Shell 工具和会话日志上传 |
 | [Promptfoo 执行与判分](eval.mjs) · [题集校验和比较规则](public/policy.js) | 批量执行、重复测评、记录证据和判断候选是否可比 |
 | [知衡指标](zhiheng/README.md) | 汇总测评结果，使用引入的 [MIT 许可代码](zhiheng/LICENSE) |
@@ -135,7 +136,7 @@ agent.cjs → agent.mjs → agent.js → index.cjs → index.mjs → index.js �
 在项目根目录运行本地回归测试，无需付费模型密钥。
 
 ```bash
-./runtime/node_modules/.bin/node --test test/acceptance.test.mjs
+./runtime/node_modules/.bin/node --test test/acceptance.test.mjs test/round3-stress.test.mjs
 ```
 
-测试覆盖多轮红线、否定语境、题集导入和不完整结果的排序。文档与报告保存在 `data/docs/`，运行数据位于 `data/dsh/`、`data/work/` 和 `data/promptfoo/`。整个 `data/` 目录已由 Git 忽略。开启在线服务后，相关输入会发送给所选服务，请先脱敏。
+测试覆盖五档标准与冲突用例校验、数值与中文数词边界、否定翻转、同义越权拦截、多条件（`|` / `&&`）规则、多轮红线、题集导入、裁判强类型校验和不完整结果的排序。文档与报告保存在 `data/docs/`，运行数据位于 `data/dsh/`、`data/work/` 和 `data/promptfoo/`。整个 `data/` 目录已由 Git 忽略。开启在线服务后，相关输入会发送给所选服务，请先脱敏。

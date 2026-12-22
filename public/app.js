@@ -3,6 +3,8 @@ import {
   importCases,
   normalizeCase,
   validateCases,
+  validatePlan,
+  validateScale,
 } from "./policy.js";
 import {
   idea,
@@ -919,9 +921,9 @@ async function plan() {
       ? rules
       : "遵守需求中的业务约束。信息不足须追问，不得虚构事实或执行未授权操作。";
   } else {
-    const o = await ai("plan", { source: d.source, type: types[d.kind] });
-    if (!o.goal || !o.rules || o.scale?.length !== 5)
-      throw Error("生成格式不完整，请重试");
+    const o = validatePlan(
+      await ai("plan", { source: d.source, type: types[d.kind] }),
+    );
     d.goal = o.goal;
     d.rules = o.rules;
     d.scale = o.scale;
@@ -944,6 +946,7 @@ async function build() {
         source: d.source,
         goal: d.goal,
         rules: d.rules,
+        scale: d.scale,
         count: Math.min(10, d.count - cases.length),
         exclude: cases.map((x) => x.input),
       });
@@ -970,6 +973,7 @@ async function run() {
   if (!d.cases.length || d.cases.length > 500)
     throw Error("请准备 1～500 道题");
   d.cases = validateCases(d.cases);
+  d.scale = validateScale(d.scale);
   const real = d.kind === 3 ? d.target !== "sample" : d.live;
   const targets = models.filter((x) => x.model);
   if (
@@ -1262,8 +1266,10 @@ document.addEventListener("click", async (e) => {
         }
         if (d.step === (d.kind === 3 ? 1 : 2) && !d.cases.length)
           throw Error("请先生成或导入用例");
-        if (d.step === (d.kind === 3 ? 2 : 1) && !d.rules.trim())
-          throw Error("请填写判分要求");
+        if (d.step === (d.kind === 3 ? 2 : 1)) {
+          if (!d.rules.trim()) throw Error("请填写判分要求");
+          d.scale = validateScale(d.scale);
+        }
         if (
           d.step + 1 === (d.kind === 3 ? 1 : 2) &&
           d.sample &&

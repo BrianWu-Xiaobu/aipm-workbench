@@ -1,0 +1,3 @@
+interface:
+  display_name: "Aipm Eval Dataset"
+  short_description: "Generate balanced, conflict-checked evaluation test datasets"
