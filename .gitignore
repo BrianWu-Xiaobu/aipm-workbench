@@ -1,0 +1,13 @@
+data/
+node_modules/
+.env*
+.DS_Store
+
+# Local settings, test output and temporary files
+*.log
+.npmrc
+*.pem
+*.key
+coverage/
+playwright-report/
+test-results/

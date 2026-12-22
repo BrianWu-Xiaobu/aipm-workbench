@@ -1,0 +1,21 @@
+- id: persistent-bash
+  disabled: true
+- id: persistent-pwsh
+  disabled: true
+- id: tool-fs
+  disabled: true
+- id: sandbox-policy
+  config:
+    mode: read-only
+- id: session-log-deepseek
+  config:
+    enabled: false
+- id: tool-registry-native
+  disabled: true
+- insert:
+    - id: ptc-runtime-node
+      name: '@deepseek-ai/dsh-ptc-runtime-node'
+      config:
+        timeoutMs: 20000
+    - id: tool-registry-ptc
+      name: '@deepseek-ai/dsh-tool-registry-ptc'
