@@ -204,13 +204,36 @@ try {
   await page.getByText("已取消", { exact: false }).waitFor();
   assert.equal(calls.length, 0);
   approve = true;
-  await click("plan");
-  await fill("modelIds.0", "本地旧流程");
-  await click("next");
-  await click("next");
+  // Local drafting is available alongside the connected authoring model.
+  await click("evUpdate");
+  assert.match(await page.locator(".ev-heading").innerText(), /4 道测试题/);
+  assert.equal(await page.locator(".ev-questions button").count(), 3);
+  await click("evPage:1");
+  assert.match(await btn("evEdit:3").innerText(), /Q04/);
+  await click("evFilter:0");
+  assert.equal(await btn("evFilter:0").getAttribute("aria-pressed"), "true");
+  assert.equal(await page.locator(".ev-questions button").count(), 1);
+  await click("evFilter:0");
+  await click("evConnect");
+  await fill("modelIds.0", "本地起草候选");
+  await click("evTab:2");
+  assert.match(await page.locator(".ev-heading").innerText(), /尚未执行/);
+  assert.match(
+    await page.locator(".ev-note").innerText(),
+    /4 题 × 1 次 × 2 个对象/,
+  );
+  await click("evTab:0");
+  assert.match(
+    await page.locator(".ev-model").first().innerText(),
+    /本地起草候选/,
+  );
+  await click("evManage");
   assert.equal(await page.locator(".case").count(), 4);
+  assert.equal(calls.length, 0);
+  await click("home");
   await click("new:2");
   await fill("source", source);
+  await click("evFlow");
   await fill("goal", "保留人工填写的目标");
   await click("aiPlan");
   await field("steps.0.action").waitFor();
@@ -236,25 +259,33 @@ try {
   await click("removeStep:35");
   await fill("steps.0.expected", "返回实时库存");
   await checkWidths();
-  await click("next");
-  await click("next");
+  await click("evTab:1");
+  await click("evRubric");
   assert.match(await page.locator("#toast").innerText(), /50/);
   approve = false;
-  await click("aiBuild");
+  await click("evUpdate");
   assert.equal(calls.length, 1);
   approve = true;
-  await click("aiBuild");
+  await click("evUpdate");
   await page.getByText(/未收到完整的测评草稿/).waitFor();
   assert.deepEqual(
     saves.map((d) => d.cases.length),
     [9],
   );
   assert.equal(saves[0].steps[0].expected, "返回实时库存");
+  await click("home");
   await click("library");
-  await page.locator(".item").first().click();
-  await click("edit:0");
+  await page.locator("dialog .record-row").first().click();
+  await btn("evPick:0").waitFor();
+  assert.match(await page.locator(".ev-heading").innerText(), /9 道测试题/);
+  await click("evPick:1");
+  assert.match(await btn("evEdit:1").innerText(), /Q02/);
+  await click("evPick:0");
+  await click("evEdit:0");
   await fill("edit.input", "人工修改题面");
   await click("keep:0");
+  assert.match(await btn("evPick:0").innerText(), /人工修改题面/);
+  await click("evManage");
   await click("edit:-1");
   await fill("edit.input", "人工修改题面？");
   await fill("edit.context", "第 1 号目录");
@@ -301,7 +332,8 @@ try {
   assert.equal(saves.at(-1).cases[9].input, "人工新增题面");
   assert.equal(saves.at(-1).cases[10].input, "导入题面");
   await checkWidths();
-  await click("next");
+  await click("evTab:1");
+  await click("evRubric");
   approve = false;
   await click("rubric:binary");
   assert.equal(calls.at(-1).task, "dataset");
@@ -310,56 +342,66 @@ try {
   await btn("adoptRubric").waitFor();
   assert.equal(await page.locator("dialog details[data-branch]").count(), 35);
   await click("adoptRubric");
-  await click("next");
-  await btn("exports").waitFor();
-  assert.equal(await btn("run").count(), 0);
-  await click("exports");
+  await click("evCheck");
+  assert.match(await page.locator("#toast").innerText(), /二元标准仅供导出/);
+  assert.equal(await btn("evStart").count(), 0);
+  // The candidate shortcut must respect the same binary-only export rule.
+  await click("evConnect");
+  assert.equal(await btn("evStart").count(), 0);
+  assert.equal(await btn("evTab:1").getAttribute("aria-current"), "page");
+  assert.match(await page.locator("#toast").innerText(), /二元/);
+  await click("evExport");
   const download = page.waitForEvent("download");
-  await click("dataset");
+  await page.locator('dialog [data-do="dataset"]').click();
   const exported = JSON.parse(
     await readFile(await (await download).path(), "utf8"),
   );
   assert.equal(exported.mode, "binary");
   assert.equal(exported.checks[0].example, "Q01");
   assert.equal(exported.rubricConfirmed, true);
-  await click("back");
+  await click("close");
+  await click("evRubric");
   await click("rubric:five");
   await click("adoptRubric");
   assert.equal(await page.locator("main details[data-branch]").count(), 35);
   await page.locator('[data-branch="checks.F02"] summary').click();
   await fill("checks.1.evidence", "");
   await page.locator('[data-branch="checks.F02"] summary').click();
-  await click("next");
+  await click("evCheck");
   assert.equal(
     await page.evaluate(() => document.activeElement.dataset.k),
     "checks.1.evidence",
   );
   await fill("checks.1.evidence", "核对是否先问编号");
   await fill("checks.0.example", "Q02");
-  await click("next");
+  await click("evCheck");
   assert.match(await page.locator("#toast").innerText(), /Q02/);
   await fill("checks.0.example", "Q01");
   await fill("scale.4", "达到合格标准，并说明缺货时的操作步骤");
   await fill("checks.0.evidence", "核对原目录及库存回答");
   await fill("cases.0.ban", "已代为下单");
   await checkWidths();
-  await click("next");
+  await click("evCheck");
   await click("addModel");
-  await field("modelIds.2").waitFor();
-  await btn("run").waitFor();
+  await fill("modelIds.2", "库存备选款");
+  await btn("evStart").waitFor();
   await click("save");
   await page.getByText("已保存到工作记录").waitFor();
   assert.equal(saves.at(-1).rubricConfirmed, true);
   assert.equal(saves.at(-1).mode, "five");
+  assert.equal(saves.at(-1).modelIds[2], "库存备选款");
+  assert.equal(saves.at(-1).scale[4], "达到合格标准，并说明缺货时的操作步骤");
   assert.equal(saves.at(-1).cases[0].ban, "已代为下单");
   assert.equal(saves.at(-1).checks[0].evidence, "核对原目录及库存回答");
-  await click("step:0");
+  await click("evFlow:0");
   await fill("prompt", "修改后的共用指令");
-  await click("next");
+  await click("evUpdate");
   assert.match(await page.locator("main").innerText(), /需核对/);
-  await click("next");
+  await click("evTab:1");
+  await click("evRubric");
   assert.match(await page.locator("main").innerText(), /流程或题目已有调整/);
-  await click("back");
+  await click("evTab:0");
+  await click("evManage");
   const before = calls.length;
   approve = false;
   await click("boundaryCases");
@@ -374,7 +416,7 @@ try {
   assert.equal(saves.at(-1).rubricConfirmed, false);
   assert.deepEqual(errors, []);
   console.log(
-    "模型测评浏览器测试通过 · 授权与旧路径、分批去重与续作、人工修改、双标准、导出与候选配置。未调用真实模型。",
+    "模型测评浏览器测试通过 · 授权与本地起草、题集翻页与筛选、分批去重与续作、人工修改、双标准、导出与候选配置。未调用真实模型。",
   );
 } catch (e) {
   console.error(errors);

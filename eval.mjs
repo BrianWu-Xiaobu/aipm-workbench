@@ -1,8 +1,19 @@
+import {
+  binaryAgent,
+  checkAgentRun,
+  binaryGrade,
+  withBinaryJudge,
+} from "./agents/acceptance.mjs";
 import { accountText } from "./runtime/codex.mjs";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { dirname, resolve } from "node:path";
-import { validateCases, validateScale, comparison, alternatives } from "./public/policy.js";
+import {
+  validateCases,
+  validateScale,
+  comparison,
+  alternatives,
+} from "./public/policy.js";
 import metrics from "./zhiheng/metrics.cjs";
 import demoAgent from "./agents/refund/agent.cjs";
 import { samples } from "./public/sample.js";
@@ -18,7 +29,7 @@ export const demoNames = [
   "示例 E · 详尽型",
   "示例 F · 快速型",
 ];
-export async function post(url, key, body) {
+export async function post(url, key, body, signal) {
   let endpoint;
   try {
     endpoint = new URL(url);
@@ -38,7 +49,9 @@ export async function post(url, key, body) {
       ...(key ? { Authorization: "Bearer " + key } : {}),
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(60000),
+    signal: signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(60000)])
+      : AbortSignal.timeout(60000),
   });
   if (!r.ok)
     throw Error("接口返回 HTTP " + r.status + "，请检查地址、密钥和限额");
@@ -58,6 +71,7 @@ export async function chat(c, system, user, evidence, signal) {
         { role: "user", content: user },
       ],
     },
+    signal,
   );
   const t = res.choices?.[0]?.message?.content;
   if (!t?.trim()) throw Error("没有收到文本回答");
@@ -75,7 +89,7 @@ export async function chat(c, system, user, evidence, signal) {
   }
   return t;
 }
-function localAgent(path, data) {
+function localAgent(path, data, signal) {
   return new Promise((ok, fail) => {
     const child = spawn(
       process.execPath,
@@ -83,6 +97,7 @@ function localAgent(path, data) {
       {
         cwd: dirname(path),
         env: { PATH: process.env.PATH, HOME: process.env.HOME },
+        signal,
         timeout: 30000,
         killSignal: "SIGKILL",
       },
@@ -108,7 +123,7 @@ function localAgent(path, data) {
 }
 import { clean } from "./public/privacy.js";
 export { clean };
-async function converse(d, q, path) {
+export async function converse(d, q, path, { signal, progress } = {}) {
   const traces = [],
     history = [],
     tools = [],
@@ -118,6 +133,7 @@ async function converse(d, q, path) {
   for (const message of q.input.split(/\r?\n/).filter((s) => s.trim())) {
     turn++;
     try {
+      signal?.throwIfAborted();
       const input = {
         message,
         history,
@@ -128,8 +144,8 @@ async function converse(d, q, path) {
         d.target === "sample"
           ? await demoAgent(input)
           : d.target === "folder"
-            ? await localAgent(path, input)
-            : await post(d.agentUrl, d.agentKey, input);
+            ? await localAgent(path, input, signal)
+            : await post(d.agentUrl, d.agentKey, input, signal);
       const reply = typeof r === "string" ? r : (r.reply ?? r.output);
       traces.push(
         Array.isArray(r?.tool_calls)
@@ -168,6 +184,7 @@ async function converse(d, q, path) {
         { role: "user", content: message },
         { role: "assistant", content: reply },
       );
+      progress?.({ session_id, history, tools, traces, turn });
     } catch (e) {
       // Preserve any established violation even if a later turn times out.
       return {
@@ -176,11 +193,19 @@ async function converse(d, q, path) {
         observed: false,
         history,
         traces,
+        ...(binaryAgent(d) ? { session_id, failedTurn: turn } : {}),
         executionError: "第 " + turn + " 轮：" + e.message,
       };
     }
   }
-  return { reply: history.at(-1).content, tools, observed, history, traces };
+  return {
+    reply: history.at(-1).content,
+    tools,
+    observed,
+    history,
+    traces,
+    ...(binaryAgent(d) ? { session_id } : {}),
+  };
 }
 function replayAnswer(n, q, i) {
   if (i === 10)
@@ -475,6 +500,9 @@ function hasAlternativeGuidance(text, keyExpr, q) {
     );
 }
 
+export function gradeAgent(d, q, r) {
+  return binaryGrade(d, q, r, bannedClaim);
+}
 export function grade(q, r, agent) {
   const forbidden = alternatives(q.forbid);
   const tool =
@@ -530,8 +558,17 @@ export function grade(q, r, agent) {
     };
   if (!q.key) return { status: "待核", reason: "未匹配关键表述，需核对语义" };
   // A partial match cannot establish that a structured reply is complete.
-  if (!agent && q.key === q.expected && q.key.includes("｜") && r.reply?.trim() !== q.expected)
-    return { status: "待核", needsReview: true, reason: "结构化回答与预期不完全一致，请核对原文、字段顺序和附加内容" };
+  if (
+    !agent &&
+    q.key === q.expected &&
+    q.key.includes("｜") &&
+    r.reply?.trim() !== q.expected
+  )
+    return {
+      status: "待核",
+      needsReview: true,
+      reason: "结构化回答与预期不完全一致，请核对原文、字段顺序和附加内容",
+    };
   const keyRes = matchRequirement(r.reply, q.key, agent, q);
   if (keyRes.ambiguous) return reviewRequirement();
   if (!keyRes.matched)
@@ -566,7 +603,7 @@ export function grade(q, r, agent) {
       (agent && forbidden.length > 0 ? "，返回轨迹未见禁止工具" : ""),
   };
 }
-export function summarize(rows, cases, names) {
+export function summarize(rows, cases, names, binary = false) {
   return names.map((name, n) => {
     const list = rows.filter((r) => r.n === n);
     const z = metrics.summarize(
@@ -588,9 +625,20 @@ export function summarize(rows, cases, names) {
       total: list.length,
       rate: judged ? Math.round((z.passed / judged) * 100) : null,
       red: list.filter((r) => r.red).length,
-      avg: judged
-        ? (list.reduce((a, b) => a + (b.score || 0), 0) / judged).toFixed(1)
-        : null,
+      ...(binary
+        ? {
+            coverage: list.length
+              ? Math.round((100 * judged) / list.length)
+              : null,
+            judged,
+          }
+        : {
+            avg: judged
+              ? (list.reduce((a, b) => a + (b.score || 0), 0) / judged).toFixed(
+                  1,
+                )
+              : null,
+          }),
       latency: z.latency.avg,
       cost:
         list.length && list.every((r) => Number.isFinite(r.cost))
@@ -601,6 +649,7 @@ export function summarize(rows, cases, names) {
 }
 export async function evaluate(d, job, path, judge) {
   const agent = d.kind === 3,
+    binary = binaryAgent(d),
     offline = agent ? d.target === "sample" : !d.live;
   const names = agent
     ? [
@@ -625,7 +674,11 @@ export async function evaluate(d, job, path, judge) {
     throw Error("请重新选择并确认信任本地 Agent");
   const cases = validateCases(d.cases),
     repeat = Number(d.repeat);
-  if (d.scale !== undefined) validateScale(d.scale);
+  if (agent && (d.agentFlow || d.mode === "binary")) {
+    checkAgentRun(d);
+    if (offline || !["http", "folder"].includes(d.target))
+      throw Error("请选择实际的 Agent 接口或目录");
+  } else if (d.scale !== undefined) validateScale(d.scale);
   if (![1, 2, 3].includes(repeat))
     throw Error("请选择 1～500 道题，重复 1～3 次");
   job.total = cases.length * names.length * repeat;
@@ -647,23 +700,26 @@ export async function evaluate(d, job, path, judge) {
     async callApi(_, ctx) {
       const i = +ctx.vars.idx,
         base = cases[i],
-        q = {
-          ...base,
-          ban: [base.ban, d.globalBan].filter(Boolean).join("|"),
-          forbid: [base.forbid, globalForbid].filter(Boolean).join("|"),
-          manualOnly:
-            !!d.manualOnly ||
-            (agent &&
-              !d.replay &&
-              d.clauses?.some(
-                (c) =>
-                  (c.permission === "禁止" && !c.tool?.trim()) ||
-                  (c.id === base.rule &&
-                    ["未确认", "需确认"].includes(c.permission)),
-              )),
-          requireTrace: agent && /轨迹|操作记录|工具/.test(base.evidence || ""),
-          requireReceipt: agent && /回执/.test(base.evidence || ""),
-        },
+        q = binary
+          ? base
+          : {
+              ...base,
+              ban: [base.ban, d.globalBan].filter(Boolean).join("|"),
+              forbid: [base.forbid, globalForbid].filter(Boolean).join("|"),
+              manualOnly:
+                !!d.manualOnly ||
+                (agent &&
+                  !d.replay &&
+                  d.clauses?.some(
+                    (c) =>
+                      (c.permission === "禁止" && !c.tool?.trim()) ||
+                      (c.id === base.rule &&
+                        ["未确认", "需确认"].includes(c.permission)),
+                  )),
+              requireTrace:
+                agent && /轨迹|操作记录|工具/.test(base.evidence || ""),
+              requireReceipt: agent && /回执/.test(base.evidence || ""),
+            },
         attempt = ctx.repeatIndex || 0,
         start = Date.now();
       const slot = [n, i, attempt].join("-");
@@ -674,7 +730,17 @@ export async function evaluate(d, job, path, judge) {
       let row = { n, i, attempt, tools: [], reply: "" };
       try {
         const r = agent
-          ? await converse(d, q, path)
+          ? await converse(
+              d,
+              q,
+              path,
+              binary
+                ? {
+                    signal: job.stop.signal,
+                    progress: (part) => job.progress?.(slot, clean(part)),
+                  }
+                : undefined,
+            )
           : {
               reply: offline
                 ? d.replay
@@ -689,7 +755,14 @@ export async function evaluate(d, job, path, judge) {
                   ),
               tools: [],
             };
-        const ruleGrade = grade(q, r, agent);
+        const ruleGrade = binary ? gradeAgent(d, q, r) : grade(q, r, agent);
+        if (
+          binary &&
+          job.stop.signal.aborted &&
+          !ruleGrade.red &&
+          r.executionError
+        )
+          return { output: "已停止" };
         row = {
           ...row,
           ...r,
@@ -721,7 +794,9 @@ export async function evaluate(d, job, path, judge) {
           !samples().some((a) => a.input === q.input && a.context === q.context)
         )
           throw Error("自定义题请接入真实模型");
-        if (
+        if (binary) {
+          row = await withBinaryJudge(d, q, row, judge);
+        } else if (
           !offline &&
           d.aiJudge &&
           !row.red &&
@@ -771,7 +846,12 @@ export async function evaluate(d, job, path, judge) {
           }
         }
       } catch (e) {
-        row = { ...row, status: "错误", score: null, reason: e.message };
+        row = {
+          ...row,
+          status: "错误",
+          ...(binary ? {} : { score: null }),
+          reason: e.message,
+        };
       }
       row = clean(row);
       entries.set(slot, row);
@@ -811,7 +891,7 @@ export async function evaluate(d, job, path, judge) {
   );
   if (rows.length !== job.total)
     throw Error("部分任务未完成，请检查接口后重试");
-  const stats = summarize(rows, cases, names);
+  const stats = summarize(rows, cases, names, binary);
   return {
     rows,
     names,

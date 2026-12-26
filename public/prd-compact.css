@@ -1,0 +1,337 @@
+.prd-work .pane-title .pane-link {
+  white-space: pre;
+}
+.prd-work .workspace-left .pane-scroll {
+  padding: 1px 0 18px;
+}
+.prd-work .pane-submit {
+  border-top: 1px solid var(--line);
+  padding-top: 29px;
+}
+.prd-work .pane-submit small,
+.prd-work .prd-progress {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.prd-work
+  :is(.pane-submit, .prd-meta, .prd-progress, .prd-start)
+  button.pane-link {
+  padding: 0;
+  min-height: 0;
+  font-size: 14px;
+  line-height: 21px;
+}
+.prd-work .prd-idea {
+  display: block;
+  height: 112px;
+  min-height: 100px;
+  padding: 14px 15px;
+  border-radius: 10px;
+  border-color: var(--line);
+  font: inherit;
+  line-height: 28px;
+}
+.prd-work :is(.prd-start, .prd-qhead) {
+  margin-top: 33px;
+}
+.prd-work .prd-start p,
+.prd-work .prd-note,
+.prd-work .prd-facts-editor p {
+  font-size: 15px;
+  line-height: 26px;
+  color: var(--mut);
+  margin: 12px 0 18px;
+}
+.prd-work .prd-stale {
+  color: #885424;
+  background: #fff8eb;
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin: 16px 0;
+  font-size: 14px;
+}
+.prd-work .prd-qhead,
+.prd-work .prd-heading,
+.prd-work .prd-meta,
+.prd-work .prd-compare-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+}
+.prd-work h3 {
+  font-size: 18px;
+  line-height: 27px;
+  font-weight: 700;
+}
+.prd-work small {
+  font-size: 14px;
+  line-height: 21px;
+}
+.prd-work .prd-qhead {
+  margin-bottom: 30px;
+  padding-right: 22px;
+}
+.prd-work .prd-row {
+  color: var(--mut);
+  font-size: 15px;
+  line-height: 23px;
+  font-weight: 500;
+}
+.prd-work .prd-row + .prd-row {
+  margin-top: 17px;
+}
+.prd-work .prd-choices {
+  margin: 8px 0 0;
+  padding: 0;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--ink);
+  scroll-margin-top: 30px;
+}
+.prd-work .prd-choices:hover,
+.prd-work .prd-choices[open] {
+  border-color: #afc4ed;
+}
+.prd-work .prd-choices summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  margin: 0;
+  padding: 10px 29px 10px 14px;
+  font-size: 16px;
+  line-height: 24px;
+  color: var(--ink);
+  list-style: none;
+  border-radius: 8px;
+}
+.prd-work .prd-choices summary::-webkit-details-marker {
+  display: none;
+}
+.prd-work .prd-choices summary b {
+  font-weight: 500;
+  font-size: 15px;
+  color: var(--blue);
+  flex: none;
+}
+.prd-work .prd-options {
+  border-top: 1px solid var(--line);
+  padding: 14px;
+  display: grid;
+  gap: 8px;
+}
+.prd-work .prd-options button[aria-pressed] {
+  text-align: left;
+  line-height: 24px;
+  justify-content: space-between;
+}
+.prd-work .prd-options button[aria-pressed="true"] {
+  border-color: var(--blue);
+  background: var(--tint);
+}
+.prd-work .prd-options button small {
+  color: var(--blue);
+  flex: none;
+}
+.prd-work .prd-options .field {
+  margin: 0;
+  font-size: 14px;
+}
+.prd-work .prd-progress:not(:empty) {
+  margin: -10px 0 18px;
+}
+
+.prd-work .workspace-right .pane-scroll {
+  padding: 36px 0 23px;
+}
+.prd-work .prd-heading h2 {
+  font-size: 29px;
+  line-height: 44px;
+  font-weight: 700;
+}
+.prd-work .prd-heading select {
+  appearance: none;
+  background-color: var(--tint);
+  color: var(--blue);
+  border: none;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 500;
+  width: 177px;
+  height: 30px;
+  text-align: center;
+  margin-right: 3px;
+  padding: 0 10px;
+}
+.prd-work .prd-heading select:hover {
+  background-color: #dfebff;
+}
+.prd-work .prd-meta {
+  margin-top: 10px;
+  font-size: 15px;
+  line-height: 23px;
+  color: var(--mut);
+}
+.prd-work .prd-meta button {
+  margin-left: 18px;
+}
+.prd-work .prd-overview {
+  margin: 37px 2px 0 0;
+}
+.prd-work .prd-overview p {
+  margin-top: 11px;
+  font-size: 17px;
+  line-height: 29px;
+}
+.prd-work .prd-overview > p + h3 {
+  margin-top: 37px;
+}
+.prd-work .prd-overview dl {
+  margin: 16px 0 27px;
+}
+.prd-work .prd-overview dl div {
+  display: grid;
+  grid-template-columns: minmax(82px, 20.3%) 1fr;
+  gap: 8px;
+  padding: 12px 4px 15px;
+  border-top: 1px solid var(--line);
+  font-size: 16px;
+  line-height: 24px;
+}
+.prd-work .prd-overview dt {
+  color: var(--mut);
+}
+.prd-work .prd-overview dd {
+  font-weight: 500;
+  margin: 0;
+}
+.prd-work .prd-check {
+  border-radius: 12px;
+  padding: 16px 21px;
+  background: #f1f6ff;
+  min-height: 119px;
+}
+.prd-work .prd-check h3 {
+  color: var(--blue);
+  font-size: 16px;
+  line-height: 24px;
+}
+.prd-work .prd-check p {
+  font-size: 16px;
+  line-height: 26px;
+  margin-top: 9px;
+}
+.prd-work .prd-facts-editor .field {
+  font-size: 15px;
+}
+.prd-work .prd-facts-editor textarea,
+.prd-work textarea[data-k="body"] {
+  font-size: 16px;
+}
+.prd-work .prd-facts-editor {
+  margin: 26px 0;
+}
+.prd-work .prd-markdown {
+  margin: 32px 0;
+  line-height: 1.8;
+}
+.prd-work .prd-markdown :is(h1, h2, h3, h4) {
+  margin: 26px 0 10px;
+  font-size: 18px;
+  line-height: 27px;
+  font-weight: 700;
+}
+.prd-work .prd-markdown p {
+  margin: 10px 0;
+}
+.prd-work .prd-markdown :is(ul, ol) {
+  padding-left: 1.5em;
+}
+.prd-work .prd-markdown table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 15px;
+}
+.prd-work .prd-markdown :is(th, td) {
+  text-align: left;
+  border-top: 1px solid var(--line);
+  vertical-align: top;
+  padding: 12px 8px;
+  min-width: 3em;
+}
+.prd-work .prd-markdown th {
+  background: #f1f6ff;
+  color: var(--blue);
+}
+.prd-work .prd-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+  margin-top: 24px;
+}
+.prd-work .prd-columns > div + div {
+  border-left: 1px solid var(--line);
+  padding-left: 24px;
+}
+.prd-work .prd-columns .prd-markdown {
+  font-size: 15px;
+  margin-top: 0;
+  overflow-x: auto;
+}
+.prd-work .prd-columns > div > h3 {
+  color: var(--blue);
+}
+.prd-work .prd-columns .prd-markdown table {
+  font-size: 14px;
+}
+.prd-work .prd-columns .prd-markdown :is(th, td) {
+  padding: 8px 4px;
+}
+
+@media (max-width: 1110px) {
+  .prd-work .prd-qhead {
+    padding-right: 0;
+  }
+  .prd-work .prd-choices summary {
+    padding-right: 14px;
+  }
+  .prd-work .prd-heading h2 {
+    font-size: 24px;
+    line-height: 36px;
+  }
+  .prd-work .prd-heading select {
+    width: 152px;
+  }
+}
+@media (max-width: 960px) and (min-width: 801px), (max-width: 620px) {
+  .prd-work .prd-columns {
+    grid-template-columns: 1fr;
+  }
+  .prd-work .prd-columns > div + div {
+    border-left: 0;
+    padding-left: 0;
+  }
+}
+@media (max-width: 800px), (max-height: 820px) {
+  .prd-work .pane-submit {
+    padding-top: 16px;
+  }
+  .prd-work .workspace-right .pane-scroll {
+    padding-block: 20px;
+  }
+  .prd-work :is(.prd-qhead, .prd-start, .prd-overview),
+  .prd-work .prd-overview > p + h3 {
+    margin-top: 22px;
+  }
+  .prd-work .prd-qhead {
+    margin-bottom: 18px;
+  }
+}

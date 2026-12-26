@@ -1,3 +1,9 @@
+import {
+  binaryAgent,
+  checkAgentRun,
+  agentJudgePrompt,
+  reviewBinary,
+} from "./agents/acceptance.mjs";
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -5,6 +11,12 @@ import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { example } from "./public/domain.js";
+import {
+  agentTasks,
+  prepareAgentTask,
+  acceptAgentResult,
+  parseAgentCases,
+} from "./public/agent-skills.js";
 import {
   modelTasks,
   prepareModelTask,
@@ -30,14 +42,24 @@ const port = +(process.env.PORT || 4317),
   home = "http://127.0.0.1:" + port;
 const files = {
   "/": "public/index.html",
+  "/workspace.js": "public/workspace.js",
+  "/workspace.css": "public/workspace.css",
+  "/prompt-compact.js": "public/prompt-compact.js",
+  "/prompt-compact.css": "public/prompt-compact.css",
+  "/prd-compact.css": "public/prd-compact.css",
+  "/eval-compact.js": "public/eval-compact.js",
+  "/eval-compact.css": "public/eval-compact.css",
+  "/assets/layers.svg": "public/assets/layers.svg",
+  "/assets/folder.svg": "public/assets/folder.svg",
+  "/assets/arrow-left.svg": "public/assets/arrow-left.svg",
   "/style.css": "public/style.css",
   "/workshop.js": "public/workshop.js",
   "/prd.js": "public/prd.js",
   "/prd-intake.js": "public/prd-intake.js",
   "/prd-view.js": "public/prd-view.js",
   "/prd-delivery.js": "public/prd-delivery.js",
-  "/writer.css": "public/writer.css",
   "/app.js": "public/app.js",
+  "/agent-skills.js": "public/agent-skills.js",
   "/model-skills.js": "public/model-skills.js",
   "/domain.js": "public/domain.js",
   "/privacy.js": "public/privacy.js",
@@ -73,7 +95,7 @@ const save = (d) => {
 };
 const skill = (name) =>
   fs.readFileSync(path.join("skills", name, "SKILL.md"), "utf8");
-// The Agent workflow and previously saved plans still expect the old contract.
+// Previously saved plans and the legacy generator use the old contract.
 const legacySkill = (name) =>
   fs.readFileSync(path.join("skills", name, "references", "legacy.md"), "utf8");
 function parse(t) {
@@ -187,17 +209,26 @@ async function ai({ task, c, d }, signal) {
   }
   if (task === "trial") return ask(d.body, d.query);
   if (task === "write")
-    return checkPromptOutput(await ask(skill("aipm-prompt"), JSON.stringify(d)));
-  if (Object.hasOwn(modelTasks, task)) {
-    const input = prepareModelTask(task, d);
-    const answer = await ask(skill(modelTasks[task]), JSON.stringify(input));
+    return checkPromptOutput(
+      await ask(skill("aipm-prompt"), JSON.stringify(d)),
+    );
+  const forAgent = Object.hasOwn(agentTasks, task);
+  if (forAgent || Object.hasOwn(modelTasks, task)) {
+    const input = forAgent
+      ? prepareAgentTask(task, d)
+      : prepareModelTask(task, d);
+    const name = forAgent ? agentTasks[task] : modelTasks[task];
+    const answer = await ask(skill(name), JSON.stringify(input));
     let result;
     try {
-      result = parse(answer);
+      result =
+        task === "agentCases" ? parseAgentCases(answer, parse) : parse(answer);
     } catch {
       throw Error("未收到完整的测评草稿，请重试。之前的批次已保留。");
     }
-    return acceptModelResult(task, input, result);
+    return forAgent
+      ? acceptAgentResult(task, input, result)
+      : acceptModelResult(task, input, result);
   }
   if (task === "plan")
     return validatePlan(
@@ -227,14 +258,14 @@ async function api(p, b, signal) {
           .readdirSync("data/docs")
           .filter((f) => f.endsWith(".json"))
           .map((f) => {
-            const { id, kind, time, title, report, replay, ready } = get(
-              f.slice(0, -5),
-            );
+            const { id, kind, time, title, report, replay, ready, agentFlow } =
+              get(f.slice(0, -5));
             return {
               id,
               kind,
               time,
               title,
+              agentFlow,
               done: !!report,
               ready,
               interrupted: report?.interrupted,
@@ -245,8 +276,15 @@ async function api(p, b, signal) {
       };
     case "get":
       return get(b.id);
-    case "save":
+    case "save": {
+      const prior = b.id && fs.existsSync(file(b.id)) ? get(b.id) : null;
+      if (
+        (binaryAgent(b) && b.report) ||
+        (prior && binaryAgent(prior) && prior.report)
+      )
+        throw Error("已执行的验收记录只能通过报告内复核更新");
       return save(b);
+    }
     case "docx":
       return (
         await mammoth.extractRawText({
@@ -288,6 +326,7 @@ async function api(p, b, signal) {
       if (
         ![
           ...Object.keys(modelTasks),
+          ...Object.keys(agentTasks),
           "plan",
           "cases",
           "interview",
@@ -315,6 +354,18 @@ async function api(p, b, signal) {
           throw Error("请分别确认服务、批次范围与预算");
         if (d.resumeFrom) {
           prior = get(d.resumeFrom);
+          if (binaryAgent(prior)) {
+            if (prior.report?.resumedBy)
+              throw Error("本批次已经续跑，请打开后续报告");
+            const unknown = prior.report?.unknown || [];
+            if (
+              unknown.length &&
+              (!Array.isArray(b.confirmedUnknown) ||
+                b.confirmedUnknown.length !== unknown.length ||
+                unknown.some((slot) => !b.confirmedUnknown.includes(slot)))
+            )
+              throw Error("请逐项核实状态不明的请求并单独确认重发");
+          }
           if (
             prior.aiJudge &&
             (prior.judgeService === "codex") !== (c?.engine === "codex")
@@ -385,6 +436,36 @@ async function api(p, b, signal) {
           )
             throw Error("请选 2～6 个不同模型");
         }
+        if (d.kind === 3 && (d.agentFlow || d.mode === "binary")) {
+          Object.assign(d, checkAgentRun(d));
+          if (d.target === "folder" && (!d.trusted || !folders.has(d.folderId)))
+            throw Error("请重新选择并确认信任本地 Agent");
+          if (d.target === "http") {
+            let url;
+            try {
+              url = new URL(d.agentUrl);
+            } catch {
+              throw Error("请填写 Agent 接口地址");
+            }
+            if (
+              !["http:", "https:"].includes(url.protocol) ||
+              url.username ||
+              url.password ||
+              url.port === String(port)
+            )
+              throw Error("请核对 Agent 接口，凭据须单独填写");
+          }
+          if (d.aiJudge) {
+            if (!c?.engine) throw Error("请明确选择辅助判定服务");
+            const service =
+              c.engine === "codex"
+                ? "codex"
+                : JSON.stringify([c.engine, c.url, c.model]);
+            if (prior && service !== prior.judgeDestination)
+              throw Error("续跑时请保留原辅助判定服务");
+            d.judgeDestination = service;
+          }
+        }
         if (d.kind === 3 && !["folder", "http"].includes(d.target))
           throw Error("请选择执行方式");
         d.judgeService = d.aiJudge ? c?.engine : undefined;
@@ -398,7 +479,8 @@ async function api(p, b, signal) {
         d.budget = b.budget;
       }
       d.cases = validateCases(d.cases);
-      if (d.scale !== undefined) d.scale = validateScale(d.scale);
+      const binary = binaryAgent(d);
+      if (!binary && d.scale !== undefined) d.scale = validateScale(d.scale);
       if ([...jobs.values()].some((j) => !j.finished))
         throw Error("已有测评运行中，请稍后重试");
       const id = randomUUID(),
@@ -409,7 +491,7 @@ async function api(p, b, signal) {
           source: prior?.id,
           stop: new AbortController(),
         };
-      const judgePrompt = skill("aipm-eval-judge");
+      const judgePrompt = binary ? agentJudgePrompt : skill("aipm-eval-judge");
       const {
         models,
         agentKey,
@@ -430,7 +512,8 @@ async function api(p, b, signal) {
         })),
       };
       const rows = [...(prior?.report.rows || [])],
-        inflight = new Set();
+        inflight = new Set(binary ? prior?.report.unknown : []),
+        partial = binary ? { ...prior?.report.partial } : {};
       let names,
         offline,
         timer,
@@ -444,8 +527,9 @@ async function api(p, b, signal) {
             offline,
             interrupted: true,
             unknown: [...inflight],
+            ...(binary ? { partial } : {}),
             rows,
-            stats: summarize(rows, d.cases, names),
+            stats: summarize(rows, d.cases, names, binary),
           },
         });
       }
@@ -467,13 +551,28 @@ async function api(p, b, signal) {
           offline = o;
           j.done = rows.length;
           checkpoint();
+          // Link the old record to its successor before the first send,
+          // so reopening an old interruption cannot launch it twice.
+          if (binary && prior) {
+            prior.report.resumedBy = record;
+            save(prior);
+          }
         },
         sending(slot) {
           inflight.add(slot);
-          if (!offline && !closed) schedule();
+          // Never send a possibly mutating case before its slot is durable.
+          if (binary) checkpoint();
+          else if (!offline && !closed) schedule();
+        },
+        progress(slot, part) {
+          if (!closed && binary) {
+            partial[slot] = part;
+            schedule();
+          }
         },
         received(slot, row) {
           inflight.delete(slot);
+          delete partial[slot];
           rows.push(row);
           if (!offline && !closed) schedule();
         },
@@ -482,7 +581,7 @@ async function api(p, b, signal) {
       const scoreText = (system, msg) =>
         c?.engine === "codex"
           ? accountText(system, msg, { signal: j.stop.signal })
-          : chat(c, system, msg);
+          : chat(c, system, msg, undefined, j.stop.signal);
       evaluate(d, j, folders.get(d.folderId), async (row) =>
         parse(
           await scoreText(
@@ -523,6 +622,16 @@ async function api(p, b, signal) {
     case "review": {
       const d = get(b.id),
         r = d.report?.rows?.[b.index];
+      if (binaryAgent(d)) {
+        reviewBinary(d, r, b);
+        d.report.stats = summarize(
+          d.report.rows,
+          d.cases,
+          d.report.names,
+          true,
+        );
+        return save(d);
+      }
       if (
         !r ||
         r.status === "错误" ||
@@ -593,7 +702,9 @@ http
             ? "text/html"
             : p.endsWith("css")
               ? "text/css"
-              : "text/javascript") + "; charset=utf-8",
+              : p.endsWith(".svg")
+                ? "image/svg+xml"
+                : "text/javascript") + "; charset=utf-8",
         );
         return res.end(fs.readFileSync(files[p]));
       }
@@ -618,7 +729,9 @@ http
       let stop;
       if (
         p === "/ai" &&
-        (["prdIntake", "prdWrite"].includes(body?.task) || Object.hasOwn(modelTasks, body?.task))
+        (["prdIntake", "prdWrite"].includes(body?.task) ||
+          Object.hasOwn(modelTasks, body?.task) ||
+          Object.hasOwn(agentTasks, body?.task))
       ) {
         stop = new AbortController();
         res.once("close", () => {

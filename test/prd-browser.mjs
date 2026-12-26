@@ -72,6 +72,26 @@ try {
   const field = (k) => page.locator('[data-k="' + k + '"]').first();
   const shown = (selector) =>
     page.locator(selector).first().waitFor({ state: "visible" });
+  const newPrd = async () => {
+    await click("home");
+    await click("new:1");
+    await shown(".prd-work");
+    assert.equal(await field("idea").inputValue(), "");
+  };
+  const choices = page.locator(".prd-choices");
+  const selected = page.locator('.prd-options [aria-pressed="true"]');
+  const compare = page.locator(".prd-columns > div");
+  const openQuestion = async (n) => {
+    const question = choices.nth(n);
+    await question.locator("summary").click();
+    await question.locator(".prd-options").waitFor({ state: "visible" });
+  };
+  const enterAnswer = async (n, answer) => {
+    await openQuestion(n);
+    await field("prdCustom." + n).fill(answer);
+    await click("prdClose:" + n);
+    assert.equal(await page.locator("#prd-value-" + n).innerText(), answer);
+  };
   const width = async (w) => {
     await page.setViewportSize({ width: w, height: 850 });
     assert.equal(
@@ -83,6 +103,37 @@ try {
     assert.match(await page.locator("main").innerText(), s);
   await page.goto(host);
   await click("new:1");
+  await page.setViewportSize({ width: 1440, height: 920 });
+  await click("prdExample");
+  await shown(".prd-overview");
+  assert.equal(await choices.count(), 4);
+  assert.ok(
+    await page
+      .locator(".workspace-left .pane-scroll")
+      .evaluate((pane) => pane.scrollHeight <= pane.clientHeight),
+    "The four sample answers must fit the desktop input pane.",
+  );
+  await openQuestion(3);
+  await click("prdPick:11");
+  assert.equal(
+    await page.locator("#prd-value-3").innerText(),
+    "由指定代理人审批",
+  );
+  await click("generateLocal");
+  await shown(".prd-columns");
+  assert.match(await compare.last().innerText(), /由指定代理人审批/);
+  await click("prdKeep");
+  const original = await field("idea").inputValue();
+  await field("idea").fill(original + " 需要显示审批时间。");
+  await btn("intakeLocal").waitFor();
+  assert.equal(await btn("generate").count(), 0);
+  assert.match(
+    await page.locator(".prd-markdown").innerText(),
+    /采购申请与审批/,
+  );
+  await field("idea").fill(original);
+  await btn("generateLocal").waitFor();
+  await newPrd();
   const complete =
     "目标：缩短交接时间；用户：店长；流程：上传班表 → 检查缺项 → 导出清单；权限：只读；资料：本次班表；异常：缺项时阻止导出；验收：漏项可定位到原行";
   const zip = new Zip();
@@ -114,44 +165,59 @@ try {
     await click("intakeLocal");
     await btn("generateLocal").waitFor();
     await check(/材料已覆盖/);
+    assert.equal(await choices.count(), 0);
+    assert.match(await field("prd.facts.goal").inputValue(), /缩短交接时间/);
+    assert.equal(await page.locator(".prd-markdown").count(), 0);
     assert.equal(await btn("export").count(), 0);
     assert.equal(sent.length, 0);
-    await click("new:1");
+    await newPrd();
   }
   console.log(
     "T28 旧需求 Markdown、TXT、DOCX 导入，无缺口直达核对，未触发写作",
   );
   await field("idea").fill("支持售后退款");
   await click("intakeLocal");
-  await shown(".prd-count");
+  await shown(".prd-progress");
   await check(/已确认 0/);
   await width(390);
   await width(1280);
-  const radios = page.locator("[data-k=prdChoice]");
-  const cards = await page.locator(".prd-item").count();
+  const cards = await choices.count();
   assert.ok(cards >= 3);
-  assert.equal(await radios.count(), 3);
-  assert.equal(await page.locator(".prd-option .badge").count(), 1);
-  assert.equal(await page.locator("input:checked").count(), 0);
-  await radios.nth(0).check();
-  await radios.nth(1).check();
+  assert.equal(
+    await page.locator(".prd-choices summary:visible").count(),
+    cards,
+  );
+  assert.equal(await selected.count(), 0);
+  await click("generate");
+  await choices.first().locator(".prd-options").waitFor({ state: "visible" });
+  assert.equal(sent.length, 0);
+  const options = choices.first().locator("button[aria-pressed]");
+  assert.equal(await options.count(), 3);
+  assert.equal(await options.locator("small").count(), 1);
+  await options.nth(0).click();
+  await openQuestion(0);
+  assert.equal(await options.nth(0).getAttribute("aria-pressed"), "true");
+  await options.nth(1).click();
   await check(/已确认 1/);
-  await field("response").fill("客服");
-  assert.equal(await page.locator("input:checked").count(), 0);
-  await click("prdClear");
+  await openQuestion(0);
+  assert.equal(await options.nth(1).getAttribute("aria-pressed"), "true");
+  assert.equal(await options.nth(0).getAttribute("aria-pressed"), "false");
+  await field("prdCustom.0").fill("客服");
+  assert.equal(await selected.count(), 0);
+  await click("prdReset:0");
   await check(/已确认 0/);
-  await field("response").fill("客服");
-  await click("replyWrite");
-  await field("response").fill("提供单号 → 查询进度 → 导出明细");
-  await click("replyWrite");
-  for (let n = 2; n < cards; n++) await click("skipWrite");
+  await enterAnswer(0, "客服");
+  await enterAnswer(1, "提供单号 → 查询进度 → 导出明细");
+  for (let n = 2; n < cards; n++) {
+    await openQuestion(n);
+    await click("prdDefer:" + n);
+    assert.match(await page.locator("#prd-value-" + n).innerText(), /待确认/);
+  }
   await btn("generate").waitFor();
-  await check(/暂不确定 · 待确认/);
-  await click("prdQuestion:1");
-  await field("response").fill("输入单号 → 查询状态 → 仅显示状态");
-  await click("replyWrite");
+  await check(/已确认 2 · 待答 0 · 待决/);
+  await enterAnswer(1, "输入单号 → 查询状态 → 仅显示状态");
   await field("prdVersion").selectOption("compact");
-  await check(/将生成精简版/);
+  assert.match(await page.locator(".prd-meta").innerText(), /精简版/);
   assert.equal(sent.length, 0);
   console.log("T29 清单、三选一、改选、自填、清空、跳过、核对改答与手选版本");
   consent = false;
@@ -184,6 +250,12 @@ try {
   await click("generate");
   await btn("export").waitFor();
   assert.equal(sent.length, 3);
+  for (const request of sent) {
+    assert.equal(request.version, "compact");
+    assert.equal(request.facts.users, "客服");
+    assert.equal(request.facts.core_loop, "输入单号 → 查询状态 → 仅显示状态");
+    assert.ok(request.pending.some((p) => p.blocking));
+  }
   assert.doesNotMatch(
     JSON.stringify(sent),
     /导出明细|options|transcript|AI 推荐/,
@@ -191,28 +263,42 @@ try {
   await check(/待决，暂不可执行/);
   await width(390);
   await width(1280);
-  await click("preview");
+  await click("prdEdit");
   const edited = (await field("body").inputValue()) + "\n\n手工补充的约束。";
   await field("body").fill(edited);
   const dl = page.waitForEvent("download");
   await click("export");
   assert.equal(await fs.readFile(await (await dl).path(), "utf8"), edited);
-  await click("prdSwitch");
+  await click("prdEdit");
+  await field("prdVersion").selectOption("standard");
   await click("generateLocal");
   await btn("prdKeep").waitFor();
-  await check(/手工补充的约束/);
+  assert.equal(await compare.count(), 2);
+  assert.match(await compare.first().innerText(), /手工补充的约束/);
+  assert.doesNotMatch(await compare.last().innerText(), /手工补充的约束/);
+  assert.match(await compare.last().innerText(), /标准版/);
   await click("prdKeep");
   await check(/手工补充的约束/);
-  await click("prdSwitch");
+  assert.equal(await field("prdVersion").inputValue(), "standard");
   await click("generateLocal");
   await click("prdAccept");
-  await check(/标准版/);
+  assert.match(await page.locator(".prd-markdown").innerText(), /标准版/);
+  assert.doesNotMatch(
+    await page.locator(".prd-markdown").innerText(),
+    /手工补充的约束/,
+  );
   await click("save");
   await page.waitForFunction(() =>
     document.querySelector("#saveState")?.textContent.includes("已保存"),
   );
   await click("history");
   assert.match(await page.locator("dialog").textContent(), /手工补充的约束/);
+  await click("close");
+  await click("prdCompare");
+  assert.match(await compare.first().innerText(), /手工补充的约束/);
+  await click("restore:0");
+  await click("prdEdit");
+  assert.equal(await field("body").inputValue(), edited);
   assert.equal(sent.length, 3);
   assert.deepEqual(errors, []);
   console.log(

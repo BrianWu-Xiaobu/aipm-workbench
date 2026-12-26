@@ -1,0 +1,300 @@
+.prompt-compact .pane-title .pane-link {
+  width: min(169px, 46%);
+  height: 46px;
+  white-space: nowrap;
+}
+.prompt-compact .pc-inputs {
+  padding-top: 7px;
+}
+.prompt-compact .pc-field {
+  display: block;
+  line-height: 24px;
+  font-size: 16px;
+  font-weight: 500;
+}
+.prompt-compact .pc-field > span {
+  display: block;
+  white-space: pre-wrap;
+  margin-bottom: 11px;
+}
+.prompt-compact .pc-field + .pc-field,
+.prompt-compact .pc-ref {
+  margin-top: 24px;
+}
+.prompt-compact textarea {
+  display: block;
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 26px;
+  padding: 14px 15px 16px;
+  min-height: 58px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  field-sizing: content;
+  resize: vertical;
+}
+.prompt-compact textarea::placeholder {
+  color: #8592a7;
+}
+.prompt-compact .pc-field textarea {
+  max-height: 230px;
+  resize: none;
+}
+.prompt-compact .pc-add {
+  white-space: pre;
+  margin-top: 24px;
+  padding-inline: 1px 10px;
+}
+.prompt-compact .pc-ref > div {
+  display: flex;
+  align-items: center;
+  margin-bottom: 6px;
+}
+.prompt-compact .pc-ref b {
+  margin-right: auto;
+  font-weight: 500;
+}
+.prompt-compact .pc-ref textarea,
+.prompt-compact .pc-doc .pc-field textarea {
+  min-height: 136px;
+}
+.prompt-compact .pc-doc {
+  padding-block: 38px 26px;
+}
+.prompt-compact .pc-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 43px;
+}
+.prompt-compact .pc-title h2 {
+  font-weight: 700;
+  font-size: 28px;
+  line-height: 42px;
+}
+.prompt-compact .pc-title .pc-muted {
+  margin-top: 8px;
+}
+.prompt-compact .pc-tag {
+  display: grid;
+  place-items: center;
+  flex: none;
+  margin: 3px 2px 0 0;
+  width: 172px;
+  min-height: 30px;
+  padding: 3px 10px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--blue);
+  background: var(--tint);
+  border-radius: 7px;
+}
+.prompt-compact .pc-raw {
+  min-height: clamp(175px, 36vh, 476px);
+}
+.prompt-compact .pc-block + .pc-block {
+  margin-top: 54px;
+}
+.prompt-compact .pc-block label {
+  display: block;
+}
+.prompt-compact .pc-block label > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+  white-space: nowrap;
+}
+.prompt-compact .pc-block textarea {
+  min-height: 29px;
+  padding: 0;
+  background: transparent;
+  border-radius: 3px;
+  border: 0;
+  resize: none;
+  line-height: 29px;
+  font-size: 17px;
+}
+.prompt-compact .pc-heading textarea {
+  margin-bottom: 11px;
+  min-height: 27px;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 27px;
+}
+.prompt-compact .pc-block textarea:hover {
+  background: #f7f9fc;
+}
+.prompt-compact .pc-block textarea:focus {
+  background: #f7f9fc;
+  outline: none;
+  box-shadow: 0 1px 0 #92b1ff;
+}
+.prompt-compact .pc-example {
+  padding: 16px 21px;
+  background: #f1f6ff;
+  border-radius: 12px;
+  min-height: 111px;
+  margin-right: 2px;
+}
+.prompt-compact .pc-block + .pc-example {
+  margin-top: 41px;
+}
+.prompt-compact .pc-example textarea {
+  font-size: 16px;
+  line-height: 26px;
+  min-height: 26px;
+}
+.prompt-compact .pc-example .pc-heading textarea,
+.prompt-compact .pc-example h3 {
+  color: var(--blue);
+  line-height: 24px;
+  min-height: 24px;
+  margin-bottom: 9px;
+}
+.prompt-compact .pc-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+}
+.prompt-compact .pc-tools .pane-link {
+  flex: none;
+  min-height: 24px;
+  width: auto;
+  height: auto;
+  font-size: 14px;
+  color: var(--mut);
+  padding: 0;
+}
+.prompt-compact .pc-tools .pane-link:hover {
+  color: var(--blue);
+}
+.prompt-compact .pc-tools [data-do="pcExample"] {
+  color: var(--blue);
+}
+.prompt-compact .pc-muted {
+  color: var(--mut);
+  font-size: 16px;
+  line-height: 26px;
+  margin-bottom: 20px;
+}
+.prompt-compact .pc-issue {
+  line-height: 27px;
+  border-top: 1px solid var(--line);
+  padding-block: 24px;
+}
+.prompt-compact .pc-issue > div {
+  display: flex;
+  gap: 14px;
+  align-items: baseline;
+}
+.prompt-compact .pc-issue b {
+  flex: none;
+  color: var(--blue);
+}
+.prompt-compact .pc-issue p {
+  margin-top: 12px;
+  padding: 10px 16px;
+  border-radius: 8px;
+  background: #f1f6ff;
+  white-space: pre-wrap;
+}
+.prompt-compact .pc-issue p.pc-before {
+  color: var(--mut);
+  background: var(--gray);
+}
+.prompt-compact .pc-decide {
+  justify-content: flex-end;
+  margin-top: 14px;
+}
+.prompt-compact .pc-decide b {
+  color: var(--green);
+  font-size: 15px;
+}
+.prompt-compact .pc-send {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 18px 0 36px;
+}
+.prompt-compact .pc-send small {
+  font-size: 14px;
+}
+.prompt-compact .pc-send button {
+  min-height: 46px;
+  min-width: 130px;
+}
+.prompt-compact .pc-answer p {
+  line-height: 28px;
+  white-space: pre-wrap;
+}
+@supports not (field-sizing: content) {
+  .prompt-compact .pc-block textarea,
+  .prompt-compact .pc-field textarea {
+    resize: vertical;
+  }
+}
+@media (min-width: 1260px) {
+  .prompt-compact .pane-actions small:has(.pc-tools) {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+  }
+}
+@media (max-height: 899px) {
+  .prompt-compact .pc-field + .pc-field,
+  .prompt-compact .pc-add {
+    margin-top: clamp(12px, 8vh - 48px, 22px);
+  }
+  .prompt-compact .pc-field > span {
+    margin-bottom: 7px;
+  }
+  .prompt-compact .pc-field textarea {
+    min-height: 48px;
+    padding-block: 10px;
+  }
+  .prompt-compact .pc-doc {
+    padding-block: 22px;
+  }
+  .prompt-compact .pc-title {
+    margin-bottom: 30px;
+  }
+  .prompt-compact .pc-block + .pc-block {
+    margin-top: 32px;
+  }
+}
+@media (max-width: 1100px) {
+  .prompt-compact .pane-title .pane-link {
+    padding-inline: 0;
+  }
+  .prompt-compact .pane-title h2 {
+    font-size: 20px;
+  }
+  .prompt-compact .pc-tag {
+    width: auto;
+  }
+  .prompt-compact .pc-title h2 {
+    font-size: 24px;
+    line-height: 36px;
+  }
+}
+@media (max-width: 800px) {
+  .prompt-compact .pc-title {
+    margin-bottom: 22px;
+  }
+  .prompt-compact .pc-block + .pc-block {
+    margin-top: 26px;
+  }
+  .prompt-compact .pc-doc {
+    padding-block: 22px;
+  }
+  .prompt-compact .pane-title .pane-link {
+    width: auto;
+  }
+  .prompt-compact .pc-tag {
+    font-size: 12px;
+  }
+}

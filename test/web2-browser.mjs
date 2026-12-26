@@ -80,53 +80,6 @@ const mock = createServer(async (req, res) => {
               },
             ],
           };
-    } else if (system.includes("check_coverage")) {
-      const facts = {
-        goal: "记录访谈原话",
-        users: "一线产品经理",
-        core_loop: "上传录音返回逐句原文",
-        constraints: "",
-        boundaries: user.turns ? "禁止改写文字" : "",
-        deliverable: "逐句原文",
-      };
-      reply = user.turns
-        ? {
-            action: "draft",
-            facts,
-            name: "访谈记录助手",
-            idea: [
-              "一句话想法",
-              "给谁用、解决什么问题",
-              "怎样算做成",
-              "用户从输入到拿到结果的过程",
-              "需要接的外部系统或资料",
-              "不能做的事、出错了怎么办",
-              "还没想清楚",
-            ]
-              .map(
-                (x, i) =>
-                  "### " +
-                  x +
-                  "\n" +
-                  [
-                    facts.goal,
-                    facts.users,
-                    "（未提及）",
-                    facts.core_loop,
-                    "（未提及）",
-                    facts.boundaries,
-                    "（未提及）",
-                  ][i],
-              )
-              .join("\n"),
-          }
-        : {
-            action: "ask",
-            facts,
-            focus: "boundaries",
-            question: "可以改写受访者原话吗？",
-            suggestions: ["禁止改写文字"],
-          };
     } else if (system.includes("issues"))
       reply = {
         issues: [
@@ -227,6 +180,10 @@ try {
   const loc = (k) => page.locator('[data-k="' + k + '"]').first();
   const btn = (a) => page.locator('[data-do="' + a + '"]').first();
   const click = async (a) => {
+    if (a.startsWith("new:") && (await btn("home").count())) {
+      await btn("home").click();
+      await page.locator(".landing").waitFor();
+    }
     await btn(a).click();
     await delay(45);
   };
@@ -258,10 +215,13 @@ try {
     ).setFiles({ name, mimeType: "text/plain", buffer: Buffer.from(text) });
     await delay(100);
   };
+  const draft = () =>
+    page.evaluate(() => JSON.parse(sessionStorage.workspace).draft);
+  const question = (i) => page.locator(".prd-choices summary").nth(i).click();
   const exports = async (prefix, source) => {
+    await click("evExport");
     let id;
     for (const key of ["export", "dataset", "evidence"]) {
-      await click("exports");
       const saved = page.waitForEvent("download");
       await click(key);
       const file = await saved;
@@ -294,11 +254,14 @@ try {
         else assert.ok(data.evidence.some((r) => r.reviews?.length));
       }
     }
+    await click("close");
     log("T20", prefix, "3 downloads read back");
   };
   const play = async (count) => {
+    await click("evTab:2");
     await click("replay");
     await click("play:" + count);
+    await click("evReview");
     await page.locator(".reader").waitFor();
   };
   const review = async (name) => {
@@ -330,7 +293,11 @@ try {
     log("T19", name, await page.locator(".decision").innerText());
   };
   await page.goto(host);
-  await page.locator(".home").waitFor();
+  await page.locator(".landing").waitFor();
+  assert.equal(await page.locator(".entry").count(), 4);
+  await click("library");
+  await page.locator(".no-records").waitFor();
+  await click("close");
   await both("01-home");
   await click("settings");
   assert.equal(await loc("temp.engine").inputValue(), "codex");
@@ -345,10 +312,8 @@ try {
   assert.match(await page.locator("#toast").innerText(), /已取消/);
   await click("new:2");
   await fill("source", "仅供本地使用。禁止移动。");
-  await click("plan");
-  await click("next");
-  await click("next");
-  await click("next");
+  await click("evUpdate");
+  await click("evCheck");
   assert.equal(await loc("models.0.engine").inputValue(), "codex");
   assert.equal(await loc("models.0.key").count(), 0);
   await loc("models.0.engine").selectOption("openai");
@@ -363,20 +328,20 @@ try {
   );
   await click("new:0");
   await both("10-prompt");
-  await click("showBody");
+  await click("pcExisting");
   const prompt = "必须输出编号。不得输出编号。保持简洁。保持简洁。";
   await fill("body", prompt);
-  await click("audit");
+  await click("pcReview");
   assert.match(await body(), /遗漏/);
   assert.match(await body(), /冲突/);
   await page
-    .locator(".line")
+    .locator(".pc-issue")
     .filter({ hasText: "冗余" })
     .getByText("采纳", { exact: true })
     .click();
-  assert.equal(await loc("body").inputValue(), prompt.slice(0, -5));
-  await click("undo");
-  assert.equal(await loc("body").inputValue(), prompt);
+  assert.equal((await draft()).body, prompt.slice(0, -5));
+  await click("pcUndo");
+  assert.equal((await draft()).body, prompt);
   await click("save");
   await click("new:1");
   await both("06-prd-start");
@@ -386,27 +351,39 @@ try {
   );
   await click("intake");
   await both("07-prd-ask");
-  assert.equal(await page.getByRole("radio").count(), 3);
-  assert.equal(await page.locator("input:checked").count(), 0);
-  await loc("prdChoice").check();
-  await fill("response", "给一线客服使用，减少反复核查订单的时间");
-  assert.equal(await page.locator("input:checked").count(), 0);
-  await click("replyWrite");
-  await fill("response", "输入订单编号 → 查询退款进度 → 输出状态和依据");
-  await click("replyWrite");
-  await click("skipWrite");
+  assert.equal(await page.locator(".prd-choices summary").count(), 3);
+  await question(0);
+  assert.equal(
+    await page.locator(".prd-choices[open] [aria-pressed]").count(),
+    3,
+  );
+  assert.equal(
+    await page.locator(".prd-choices [aria-pressed=true]").count(),
+    0,
+  );
+  await click("prdPick:0");
+  await question(0);
+  await fill("prdCustom.0", "给一线客服使用，减少反复核查订单的时间");
+  assert.equal(
+    await page.locator(".prd-choices [aria-pressed=true]").count(),
+    0,
+  );
+  await question(1);
+  await fill("prdCustom.1", "输入订单编号 → 查询退款进度 → 输出状态和依据");
+  await question(2);
+  await click("prdDefer:2");
+  await click("prdFacts");
   await both("08-prd-brief");
   await fill("prd.facts.acceptance", "一线客服能在一分钟内核实状态");
   assert.equal(await btn("export").count(), 0);
   await click("generate");
   await both("09-prd-result");
-  await click("preview");
+  await click("prdEdit");
   assert.match(await loc("body").inputValue(), /待决，暂不可执行/);
   assert.match(await loc("body").inputValue(), /一分钟内核实状态/);
-  await click("resumeWrite");
-  await click("prdQuestion:2");
-  await loc("prdChoice").check();
-  await click("replyWrite");
+  await click("prdEdit");
+  await question(2);
+  await click("prdPick:6");
   await click("generate");
   await click("prdAccept");
   assert.match(await body(), /仅提供建议/);
@@ -453,20 +430,24 @@ try {
   await click("aiPlan");
   confirm = true;
   assert.equal(requests.length, 0);
-  await click("plan");
+  await click("evUpdate");
+  await click("evFlow:0");
   await click("locate:1");
   assert.equal(
     await page.evaluate(() => document.activeElement.dataset.k),
     "source",
   );
+  await click("evConnect");
   await fill("modelIds.0", "M-A");
   await fill("modelIds.1", "M-B");
   await btn("addModel").dblclick();
-  assert.equal(await page.locator(".candidate").count(), 3);
+  assert.equal(await page.locator('[data-k^="modelIds."]').count(), 3);
   await fill("modelIds.2", "M-C");
-  await click("next");
+  await click("evTab:1");
+  await click("evRubric");
   await fill("dimensions.0.name", "事实核验");
-  await click("next");
+  await click("evTab:0");
+  await click("evManage");
   await click("aiBuild");
   await page.getByText("合成问题", { exact: true }).waitFor();
   await click("edit:4");
@@ -479,36 +460,33 @@ try {
   await upload("import", "bad.json", '[{"input":"missing","type":"正常"}]');
   assert.match(await page.locator("#toast").innerText(), /第 1 题.*key/);
   assert.match(await body(), /人工修改/);
-  await click("step:0");
   await fill("source", (await loc("source").inputValue()) + "。");
-  await click("next");
-  await click("next");
+  await click("evCheck");
+  await click("evTab:0");
+  await click("evManage");
   assert.match(await body(), /人工修改/);
   assert.equal(await page.locator(".case").count(), 6);
   await page.reload();
+  await click("evManage");
   await btn("edit:4").waitFor();
   assert.match(await body(), /人工修改/);
-  await click("step:0");
   await fill("source", "新业务。" + "长材料，".repeat(1000));
   await click("retain");
-  await click("next");
-  await click("next");
   assert.match(await body(), /需核对/);
-  await click("step:0");
+  await click("evConnect");
   await click("dropModel:2");
-  await click("next");
-  await click("next");
-  await click("next");
+  await click("evCheck");
   for (let i = 0; i < 2; i++) {
     await fill("models." + i + ".url", url);
     await fill("models." + i + ".key", "secret-test");
   }
   await fill("models.0.price", "10");
-  await click("run");
+  await click("evStart");
   assert.equal(requests.length, 1);
   assert.match(await page.locator("#toast").innerText(), /预算/);
   await fill("budget", "12 次本地模拟调用");
-  await click("run");
+  await click("evStart");
+  await click("evReview");
   await page.locator(".reader").waitFor();
   assert.equal(requests.length, 13);
   assert.doesNotMatch(JSON.stringify(requests.slice(1)), /合成答案|人工确认/);
@@ -518,6 +496,7 @@ try {
   );
   await click("new:2");
   await fill("source", "将物流文本转换成清单");
+  await click("evConnect");
   await fill("modelIds.0", "真实候选名甲");
   await fill("modelIds.1", "真实候选名乙");
   await play(2);
@@ -530,6 +509,7 @@ try {
   assert.match(await page.locator(".decision").innerText(), /优先查看 示例 A/);
   await exports("model", "示例回放");
   await click("return");
+  await click("evConnect");
   assert.equal(await loc("modelIds.0").inputValue(), "真实候选名甲");
   await play(3);
   await loc("pair.1").selectOption("2");
@@ -540,12 +520,13 @@ try {
     "source",
     "员工用助手查会议室。只能查询，不能代订。缺时段时要追问。",
   );
-  await click("plan");
+  await click("evFlow");
   await both("02-intake");
-  await click("next");
+  assert.equal((await draft()).cases.length, 0);
   await fill("clauses.2.action", "禁止代订会议室");
   await fill("clauses.2.tool", "book_room");
-  await click("next");
+  await click("evUpdate");
+  await click("evManage");
   await both("04-coverage");
   await click("edit:3");
   await page.setViewportSize({ width: 390, height: 844 });
@@ -568,9 +549,11 @@ try {
   assert.match(await body(), /已设计用例 3\/4/);
   await click("supplement:0");
   await click("keep:-1");
-  await click("next");
-  await click("deliver");
-  assert.match(await body(), /待执行/);
+  await click("evTab:1");
+  await click("evDeliver");
+  assert.equal((await draft()).ready, true);
+  await click("evTab:0");
+  assert.match(await body(), /尚未执行/);
   assert.doesNotMatch(await body(), /通过率/);
   await exports("agent-plan", "待执行");
   await play(2);
@@ -588,7 +571,7 @@ try {
   await page.locator("dialog [data-do='slot:11']").click();
   await exports("agent", "示例回放");
   await click("return");
-  assert.match(await body(), /待执行/);
+  assert.match(await body(), /尚未执行/);
   assert.doesNotMatch(await body(), /通过率/);
   log(
     "T04 T11 T14 T16 T17 T18 T21 isolated return, trace, mobile drawer and exports",
@@ -601,45 +584,39 @@ try {
   await fill("temp.key", "secret-test");
   await click("apply");
   const countBefore = requests.length;
-  for (const kind of [0, 1]) {
-    if (kind) await click("new:1");
-    await fill("idea", "帮产品经理记录访谈原话");
-    if (!kind) {
-      confirm = false;
-      await click("intake");
-      confirm = true;
-      assert.equal(requests.length, countBefore);
-      assert.equal(await loc("idea").inputValue(), "帮产品经理记录访谈原话");
-    }
-    await click("intake");
-    if (kind) {
-      await loc("prdChoice").check();
-      await click("replyWrite");
-      assert.equal(
-        JSON.parse(requests.at(-1).messages[1].content).material.idea,
-        "帮产品经理记录访谈原话",
-      );
-      await fill("prd.facts.constraints", "只能使用已授权录音");
-    } else {
-      await click("suggestAnswer:0");
-      assert.equal(
-        JSON.parse(requests.at(-1).messages[1].content).transcript.length,
-        3,
-      );
-      await fill("brief.4", "只能使用已授权录音");
-    }
-    await click("generate");
-    if (kind) await btn("export").waitFor();
-    assert.match(requests.at(-1).messages[1].content, /只能使用已授权录音/);
-    if (kind) assert.match(await body(), /FR1/);
-    else {
-      await click("audit");
-      await click("accept:0");
-      assert.match(await loc("body").inputValue(), /逐句标记时间/);
-    }
-  }
+  await fill("role", "访谈记录助手");
+  await fill("goal", "帮产品经理记录访谈原话");
+  await fill("output", "按发言人逐句输出");
+  await fill("rules", "只能使用已授权录音");
+  confirm = false;
+  await click("pcGenerate");
+  confirm = true;
+  assert.equal(requests.length, countBefore);
+  assert.equal(await loc("goal").inputValue(), "帮产品经理记录访谈原话");
+  await click("pcGenerate");
+  await page.locator(".pc-block").first().waitFor();
+  assert.match(requests.at(-1).messages[1].content, /只能使用已授权录音/);
+  await click("pcTab:1");
+  await click("pcReview");
+  await click("pcAccept:0");
+  assert.match((await draft()).body, /逐句标记时间/);
+  await click("new:1");
+  await fill("idea", "帮产品经理记录访谈原话");
+  await click("intake");
+  await question(0);
+  await click("prdPick:0");
+  assert.equal(
+    JSON.parse(requests.at(-1).messages[1].content).material.idea,
+    "帮产品经理记录访谈原话",
+  );
+  await click("prdFacts");
+  await fill("prd.facts.constraints", "只能使用已授权录音");
+  await click("generate");
+  await btn("export").waitFor();
+  assert.match(requests.at(-1).messages[1].content, /只能使用已授权录音/);
+  assert.match(await body(), /FR1/);
   log(
-    "W01 W02 mock online interviews, refusal, revised facts, PRD fill, targeted prompt review",
+    "W01 W02 mock writing, refusal, revised facts, PRD fill, targeted prompt review",
   );
   assert.deepEqual(errors, []);
   log("Chrome uncaught and console errors", JSON.stringify(errors));
@@ -665,7 +642,9 @@ try {
   browser = await chromium.launch({ channel: "chrome", headless: true });
   const oldPage = await browser.newPage();
   await oldPage.goto(host);
+  await oldPage.locator('[data-do="library"]').click();
   await oldPage.locator('[data-do="open:' + legacy.id + '"]').click();
+  await oldPage.locator('[data-do="evReview"]').first().click();
   await oldPage.locator(".reader").waitFor({ timeout: 3000 });
   await browser.close();
   log("1.0 compatible synthetic report reopened");

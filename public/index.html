@@ -5,11 +5,15 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>AIPM 工作台 2.0</title>
     <link rel="stylesheet" href="/style.css" />
-    <link rel="stylesheet" href="/writer.css" />
+    <link rel="stylesheet" href="/workspace.css" />
+    <link rel="stylesheet" href="/prompt-compact.css" />
+    <link rel="stylesheet" href="/prd-compact.css" />
+    <link rel="stylesheet" href="/eval-compact.css" />
   </head>
   <body>
-    <aside aria-label="工作台导航"></aside>
-    <main></main>
+    <main aria-busy="true">
+      <div class="loading" role="status">正在打开工作台…</div>
+    </main>
     <div id="toast" role="status"></div>
     <dialog></dialog>
     <script src="/icons.js"></script>

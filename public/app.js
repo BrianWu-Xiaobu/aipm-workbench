@@ -1,3 +1,4 @@
+import { portal, records, toolbar, titles } from "./workspace.js";
 import {
   blank,
   fragments,
@@ -18,8 +19,22 @@ import {
 } from "./policy.js";
 import * as workshop from "./workshop.js";
 import * as prd from "./prd.js";
-import { prdView, refreshAnswer, deliveryIssues, prdRail } from "./prd-view.js";
+import {
+  promptFields,
+  loadPromptDraft,
+  promptRequest,
+  promptExample,
+  promptView,
+  editPromptBlock,
+} from "./prompt-compact.js";
+import {
+  deliveryIssues,
+  renderCompactPRD,
+  refreshPrdInput,
+  prdExample,
+} from "./prd-view.js";
 import { labels } from "./sample.js";
+import { evaluationView } from "./eval-compact.js";
 import {
   flowInput,
   bankStatus,
@@ -27,6 +42,21 @@ import {
   rubricInput,
   validateRubric,
 } from "./model-skills.js";
+import {
+  agentPolicy,
+  agentRunbook,
+  agentDimensions,
+  agentFlowInput,
+  agentBankStatus,
+  agentBatchInput,
+  agentRubricInput,
+  rubricPartCount,
+  mergeAgentRubric,
+  removeAgentReferences,
+  syncAgentSource,
+  validateAgentRubric,
+  validateAssertions,
+} from "./agent-skills.js";
 const $ = (s) => document.querySelector(s),
   main = $("main"),
   dialog = $("dialog");
@@ -45,9 +75,7 @@ const row = (...x) => '<div class="row wrap">' + x.join("") + "</div>";
 const between = (a, b) => '<div class="between">' + a + b + "</div>";
 const section = (t, desc = "") =>
   "<div><h2>" + h(t) + '</h2><p class="hint">' + h(desc) + "</p></div>";
-const titles = ["编写提示词", "编写 PRD", "模型测评", "Agent 测评"],
-  types = ["提示词", "PRD", "模型测评", "Agent 测评"];
-const ico = (i) => `<span class="ico t${i}">${ic(icons[i])}</span>`;
+const types = ["提示词", "PRD", "模型测评", "Agent 测评"];
 const accountConfig = {
   engine: "codex",
   model: "ChatGPT 账号 · Codex 默认模型",
@@ -73,7 +101,6 @@ let docs = [],
   models = Array.from({ length: 6 }, () => ({ url: "", key: "", model: "" })),
   edit = {},
   temp = {},
-  preview = false,
   filter = "",
   job = "",
   clock;
@@ -120,6 +147,7 @@ function toast(msg) {
   clock = setTimeout(() => (t.style.display = "none"), 3600);
 }
 function pop(title, body) {
+  dialog.setAttribute("aria-label", title);
   if (dialog.contains($("#toast"))) document.body.append($("#toast"));
   dialog.innerHTML =
     between("<h2>" + h(title) + "</h2>", B("关闭", "close", "flat", "x")) +
@@ -186,13 +214,6 @@ function download(data, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 
-const icons = ["square-terminal", "file-pen-line", "columns-2", "workflow"];
-const sub = [
-  "检查遗漏、冲突与冗余",
-  "补齐需求，整理成评审稿",
-  "用同一批题，比较候选模型的回答",
-  "把业务流程变成可验收的用例",
-];
 const field = (t, k, v = "", r = 0, p = "") =>
   `<label class="field">${t ? `<span>${h(t)}</span>` : ""}${r ? `<textarea data-k="${k}" rows="${r}" placeholder="${h(p)}">${h(v)}</textarea>` : `<input type="${(k !== "edit.key" && k.endsWith(".key")) || k === "agentKey" ? "password" : "text"}" data-k="${k}" value="${h(v)}" placeholder="${h(p)}" autocomplete="off">`}</label>`;
 const F = (t, k, r, p) => field(t, k, d[k], r, p);
@@ -218,17 +239,22 @@ const date = (t) =>
     minute: "2-digit",
   });
 const agent = () => d.kind === 3;
+const binaryAgent = () =>
+  agent() && d.agentFlow === true && d.mode === "binary";
+const agentFlow = () => binaryAgent() && !d.report;
+const verdict = (s) => (binaryAgent() && s === "失败" ? "不通过" : s);
 const modelFlow = () => d.kind === 2 && Array.isArray(d.steps);
+const skillFlow = () => modelFlow() || agentFlow();
 const offerFlow = () =>
-  modelFlow() ||
-  (d.kind === 2 &&
+  skillFlow() ||
+  ((d.kind === 2 || agent()) &&
     d.step === 0 &&
     !offline() &&
     !d.baseline &&
     !d.cases.length);
 const status = (s) =>
   pill(
-    s,
+    verdict(s),
     s === "通过" ? "ok" : s === "失败" || s.startsWith("红线") ? "bad" : "warn",
   );
 const join = (...x) => x.filter(Boolean).join(" · ");
@@ -266,7 +292,7 @@ const putSession = () => {
 function mark() {
   dirty = true;
   d.ready = false;
-  if ($("#saveState")) $("#saveState").textContent = "未保存";
+  if ($("#saveState")) $("#saveState").textContent = "保存修改";
   putSession();
 }
 function openWork(data) {
@@ -278,6 +304,8 @@ function openWork(data) {
     delete d.id;
   }
   if (d.report && !data.dimensions) d.dimensions = [];
+  // Earlier confirmed banks stored the source once, without a separate snapshot.
+  if (d.kind >= 2 && d.step > 0 && !d.report) d.baseline ??= d.source;
   if (d.report) d.taskId = d.id;
   models = Array.from({ length: 6 }, (_, i) => ({
     engine: d.services?.[i]
@@ -301,7 +329,6 @@ function openWork(data) {
     if (!d.phase && d.body) d.phase = "result";
   }
   page = "work";
-  preview = !!(d.kind === 1 && d.body && d.phase === "result");
   dirty = false;
   filter = "全部";
   caseFilter = "";
@@ -323,45 +350,47 @@ function openWork(data) {
     clause: -1,
   };
 }
-function nav() {
-  const navButton = (t, a, on, icon) =>
-    `<button data-do="${a}" aria-label="${t}" title="${t}" class="${on ? "active" : ""}">${ic(icon)}<span>${t}</span></button>`;
-  return `<button class="brand" aria-label="AIPM 工作台" data-do="home"><span class="logo"><svg viewBox="0 0 32 32" fill="none" stroke="white" stroke-width="2.2"><path d="M12 7H7v18h5M20 7h5v18h-5M12 16h8"/></svg></span><b>AIPM</b><small>2.0</small></button>${navButton("工作台", "home", page === "home", "layout-grid")}<div class="navtitle">工具</div>${list([2, 3, 0, 1], (i) => navButton(titles[i], "new:" + i, page === "work" && d.kind === i, icons[i]))}<hr>${navButton("工作记录", "library", page === "library", "history")}<div class="bottom">${navButton("设置", "settings", false, "settings-2")}<div class="mode">${mode()}</div></div>`;
-}
-function diagram(i) {
-  const paper = (x, b) =>
-    `<g transform="translate(${x} 11)"><rect x="2" y="4" width="118" height="110" rx="8" fill="#dae6ff"/><rect width="118" height="110" fill="white" stroke="#87aaf9" rx="8"/><circle cx="15" cy="14" r="4" fill="#5984ed"/><path stroke="#849fdc" stroke-width="3" d="M26 14h30"/><path stroke="#d4dff6" d="M11 24h96"/>${list([90, 69, 80, 54, 91, 68], (w, n) => `<path stroke-linecap="round" stroke="#bdcdee" stroke-width="3" d="M14 ${34 + n * 12}h${w}"/>`)}<rect x="9" y="51" width="100" height="14" rx="3" fill="${b ? "#d7e4ff" : "#eaf1ff"}"/><path d="M14 58h${b ? 72 : 48}" stroke="#386fed" stroke-width="3" stroke-linecap="round"/></g>`;
-  const flow = `<g fill="none" stroke="#58b7ad" stroke-width="1.6"><path d="M48 68H110M156 68H272M194 68V31Q194 21 204 21H272M194 68v37q0 10 10 10h68"/><path d="M102 64l5 4-5 4M263 17l5 4-5 4M263 64l5 4-5 4M263 111l5 4-5 4"/><rect x="4" y="49" width="53" height="38" rx="8" fill="white"/><path d="M17 60h27M17 68h18M17 76h23"/><path d="M106 68l28-28 28 28-28 28z" fill="#c7f2e8" stroke="#119b89"/><path d="M128 68h12M134 62v12" stroke="#08766a"/><circle cx="194" cy="68" r="4" fill="#078777"/>${list([21, 68, 115], (y, n) => `<g transform="translate(272 ${y - 16})"><rect width="74" height="32" rx="7" fill="white"/><circle cx="17" cy="16" r="10" fill="${n === 0 ? "#078777" : "#d9f5ec"}" stroke="none"/><path stroke="${n === 0 ? "white" : "#08766a"}" d="${["M12 16l4 4 6-8", "M15 12v8M19 12v8", "M13 12l8 8M21 12l-8 8"][n]}"/><path d="M35 13h28M35 19h19" stroke="#9ad8ce" stroke-width="2.5"/></g>`)}</g>`;
-  return `<svg class="diagram" viewBox="0 0 350 136" aria-hidden="true">${i === 2 ? paper(29, false) + paper(203, true) + `<path d="M155 59h5v20h-5M195 59h-5v20h5" stroke="#2455d9" stroke-width="2" fill="none"/><path stroke="#2455d9" stroke-dasharray="3 3" d="M160 69h30M8 69h21M321 69h21"/><circle cx="175" cy="69" r="4" fill="#2455d9"/>` : flow}</svg>`;
-}
-function records() {
-  return `<div class="records">${list(docs, (o) => `<button class="item" data-name="${h(o.title + " " + types[o.kind])}" data-do="open:${h(o.id)}">${ico(o.kind)}<b>${h(o.title || types[o.kind])}</b>${pill(join(o.replay ? "示例回放" : "", o.interrupted ? "中断" : o.done ? "报告" : o.kind > 1 ? (o.ready ? "待执行" : "草稿") : "已保存"))}<small>${date(o.time)}</small>${ic("chevron-right")}</button>`)}<div class="empty" ${docs.length ? "hidden" : ""}>${ic("folder-open")}${docs.length ? "没有匹配的记录" : "暂无工作记录，保存后可在这里继续编辑"}</div></div>`;
-}
-function home() {
-  const search = `<label class="search">${ic("search")}<input data-k="search" placeholder="搜索工作记录" type="search"></label>`;
-  if (page === "library")
-    return between("<h1>工作记录</h1>", search) + records();
-  const tile = (i) =>
-    `<button class="tile t${i}" data-do="new:${i}"><span class="tileText"><b>${titles[i]}</b><span>${sub[i]}</span></span><span class="arrow">${ic("arrow-up-right")}</span><span class="art">${diagram(i)}</span></button>`;
-  const strip = (i) =>
-    `<button class="strip" data-do="new:${i}">${ico(i)}<span><b>${titles[i]}</b><small>${sub[i]}</small></span>${ic("arrow-up-right")}</button>`;
-  return `<div class="home">${between("<h1>开始一项工作</h1>", search)}${duo(tile(2), tile(3))}${duo(strip(0), strip(1))}<div class="recHead">${between("<h2>最近工作</h2>", B("全部记录", "library", "flat sm", "arrow-right"))}</div>${records()}</div>`;
-}
-function head() {
-  if (d.kind === 1 && d.phase === "compare")
-    return (
-      "<header>" +
-      row(ico(1), "<h1>编写 PRD</h1>", pill("新稿待核对")) +
-      "</header>"
-    );
-  return `<header>${between(row(ico(d.kind), "<h1>" + titles[d.kind] + "</h1>", d.report ? pill(sourceName(), d.report.offline ? "soft" : "ok") : `<small id="saveState">${dirty ? "未保存" : d.id ? "已保存到本机" : "新建"}</small>`), row(d.report ? B("新建测评", "new:" + d.kind, "flat", "plus") : B("保存" + (d.kind > 1 ? "草稿" : ""), "save", "", "save"), d.kind >= 2 ? (d.report ? row(d.backId ? B("返回原任务", "return", "soft", "undo-2") : "", !d.report.offline ? B(d.report.interrupted ? "核对并续跑" : "复测", "rerun", "soft", "refresh-cw") : "", exportsMenu()) : B("示例回放", "replay", "soft", "circle-play")) : ""))}</header>`;
-}
+// Keep each pane in place when an edit redraws the same task.
 function draw() {
   const y = window.scrollY,
     sy = $(".catalog")?.scrollTop || 0;
-  $("aside").innerHTML = nav();
-  main.className = page === "work" ? "k" + d.kind : "";
-  main.innerHTML = `<div class="shell">${page !== "work" ? home() : head() + (d.report ? report() : d.kind < 2 ? writer() : assessment())}</div>`;
+  const task = page === "work" ? d.taskId || d.id || "new" + d.kind : "";
+  const focused =
+    task && task === main.dataset.task
+      ? main.querySelector(".pane-tabs button:focus-visible")?.dataset.do
+      : null;
+  const scroll = new Map();
+  const panes = () => main.querySelectorAll(".pane-scroll");
+  const paneId = (el, i) => el.dataset.scrollKey || i;
+  if (task && task === main.dataset.task)
+    panes().forEach((el, i) => scroll.set(paneId(el, i), el.scrollTop));
+  main.dataset.task = task;
+  main.setAttribute("aria-busy", "false");
+  document.title = (task ? titles[d.kind] + " · " : "") + "AIPM 工作台";
+  main.className = task ? "workbench k" + d.kind : "portal";
+  if (task) {
+    const content =
+      d.kind === 0
+        ? compactPrompt()
+        : d.kind === 1
+          ? compactPRD()
+          : compactAssessment();
+    main.innerHTML =
+      toolbar(d, {
+        engine: config.engine,
+        ready: login.ready,
+        dirty,
+        sourceName,
+        h,
+      }) + content;
+    const currentTab = main.querySelector(".pane-tabs .active");
+    currentTab?.setAttribute("aria-current", "page");
+    if (focused && currentTab?.dataset.do === focused)
+      currentTab.focus({ preventScroll: true });
+    panes().forEach((el, i) => {
+      el.scrollTop = scroll.get(paneId(el, i)) || 0;
+    });
+  } else main.innerHTML = portal(config.engine, login.ready);
   render();
   putSession();
   if (innerWidth < 768 && $(".statGroup")) $(".statGroup").open = false;
@@ -416,13 +445,13 @@ function extractPlan(reset = false) {
   d.baseline = d.source;
   d.origin = "本地分句";
 }
-function candidates() {
-  return `<div class="line">${between(section("比较对象"), d.modelIds.length < 6 ? B("添加候选", "addModel", "flat sm", "plus") : "")}${list(d.modelIds, (name, i) => `<div class="candidate"><small>${i ? "备选款 " + i : "现用款"}</small>${field("", "modelIds." + i, name, 0, "模型名称，稍后可填")}${i > 1 ? B("移除", "dropModel:" + i, "flat sm") : ""}</div>`)}${hint("仅记录名称。连接与执行需单独确认。")}</div>`;
-}
 function branchTitle(item) {
-  const step = item.id ? item : d.steps.find((s) => s.id === item.rule);
+  const step = item.id
+    ? item
+    : (binaryAgent() ? d.clauses : d.steps).find((s) => s.id === item.rule);
   return join(
     item.id || item.rule,
+    binaryAgent() && !item.id ? item.branch : "",
     item.example,
     step?.action || "待补充业务动作",
   );
@@ -431,7 +460,10 @@ function branchRows(group, rows, content) {
   return list(rows, (item, i) => {
     const body = content(item, i);
     if (rows.length <= 8) return body;
-    const key = group + "." + (item.id || item.rule);
+    const key =
+      group +
+      "." +
+      (item.id || item.rule + (binaryAgent() ? "." + item.branch : ""));
     const open = ui.expanded?.[key] ?? i === 0;
     return `<details data-branch="${h(key)}" ${open ? "open" : ""}><summary>${h(branchTitle(item))}</summary>${body}</details>`;
   });
@@ -463,48 +495,13 @@ function flowSteps() {
 }
 function source() {
   const a = agent();
-  const left =
-    between(section("业务材料"), B("导入文档", "upload", "flat sm", "upload")) +
-    hint(
-      a
-        ? "这个 Agent 要帮谁完成什么事？把已有需求发给我。哪些动作需要授权、哪些绝对不能做，也可以一起写上。"
-        : "粘贴或导入 PRD，核对主业务流程后再出题。比较对象可以稍后添加。",
-    ) +
-    F("", "source", 10, "在这里粘贴需求，或导入 TXT、MD、DOCX") +
-    row(
-      modelFlow()
-        ? ""
-        : B(
-            offline() ? "提取要点" : "本地提取",
-            "plan",
-            offline() ? "soft" : "flat",
-            "scan-text",
-          ),
-      !offline()
-        ? B(a ? "AI 提取" : "AI 拆解流程", "aiPlan", "primary", "sparkles")
-        : "",
-      pill(
-        offline()
-          ? "本地规则 · 不外发"
-          : account()
-            ? "ChatGPT 账号 · 发送前确认"
-            : "AI 外发前确认",
-      ),
-    ) +
-    F("测评名称", "title", 0, "未填写时使用材料开头") +
-    (modelFlow() && d.gaps?.length
-      ? section(
-          "待确认",
-          "请将已确认的信息补入右侧或对应分支，未知项请保留为待核。",
-        ) + list(d.gaps, (x) => hint("• " + x))
-      : "");
   const parts = fragments(d.baseline || "");
   const right =
     between(
       section("核对与补充"),
       '<span id="origin" class="badge">' + h(d.origin || "待提取") + "</span>",
     ) +
-    (modelFlow()
+    (skillFlow()
       ? hint("直接编辑下方建议，核对后再用于出题。")
       : parts.length
         ? `<div class="quotes">${list(parts.slice(0, 100), (p, i) => B("原文 " + (i + 1) + "　" + p, "locate:" + i, "quote"))}</div>` +
@@ -522,7 +519,30 @@ function source() {
       a ? "哪些操作需要确认或禁止？" : "哪些回答必须判失败？",
     ) +
     (a
-      ? F("PM 补充 · 前置条件", "pre", 0, "未说明的权限保留为未确认")
+      ? F("PM 补充 · 前置条件", "pre", 0, "未说明的权限保留为未确认") +
+        (agentFlow()
+          ? F(
+              "事实材料 · 可提供给 Agent",
+              "material",
+              2,
+              "只填写题面可用的事实",
+            ) +
+            field(
+              "待确认事项 · 每行一项",
+              "gaps",
+              d.gaps.join("\n"),
+              2,
+              "已解决的事项请补入规则或条款，再从此处移除",
+            ) +
+            F("全局禁用工具 · 可选，多个工具用 | 分隔", "globalForbid") +
+            hint(
+              "仅填任何场景下均禁止的工具。特定分支或轮次的禁令请在用例中填写。",
+            )
+          : offerFlow()
+            ? hint(
+                "AI 拆解后先核对流程与权限，再起草至少 100 道用例和通过 / 不通过标准。本地提取仍可进入原有执行流程。",
+              )
+            : "")
       : F(
           "可提供给候选的事实材料",
           "material",
@@ -535,15 +555,17 @@ function source() {
             ? hint(
                 "AI 拆解后将按正常、边界、红线、信息不足四类起草至少 50 题。",
               )
-            : candidates()));
+            : F("共用指令 · 发给候选", "prompt", 3)));
   return (
-    `<div id="changeBox">${impact()}</div>` +
-    duo(box(left), box(right)) +
-    (modelFlow() ? flowSteps() : "")
+    box(right) +
+    (modelFlow() && d.gaps?.length
+      ? box(section("待确认") + list(d.gaps, (x) => hint("• " + x)))
+      : "") +
+    (modelFlow() ? flowSteps() : a ? standard(true) : "")
   );
 }
 function impact() {
-  if (modelFlow() && d.source !== d.baseline)
+  if (skillFlow() && d.source !== d.baseline)
     return `<div class="notice">材料有变化。请重新拆解流程，或保留现有分支并逐项核对。${row(B("保留分支和题目", "retain", "soft sm"), B("撤回材料修改", "revert", "flat sm"))}</div>`;
   return changed()
     ? `<div class="notice">材料有实质变化，请核对目标、规则、${d.clauses.length} 条流程和 ${d.cases.length} 道题。${row(B("保留手改并标记题目", "retain", "soft sm"), B("更新提取并核对旧题", "update", "sm"), B("撤回材料修改", "revert", "flat sm"))}</div>`
@@ -557,7 +579,7 @@ function scale() {
     modelFlow(),
   );
 }
-function standard() {
+function standard(inFlow = false) {
   if (agent())
     return box(
       between(
@@ -567,20 +589,25 @@ function standard() {
         ),
         B("新增条款", "addClause", "soft", "plus"),
       ) +
-        list(d.clauses, (c, i) => {
-          const f = (t, k, r, p) =>
-            field(t, "clauses." + i + "." + k, c[k], r, p);
-          return `<div class="clause">${between(row(pill(c.id, "ok"), `<b>${h(c.original || "PM 补充")}</b>`), row(...["上移", "下移", "删除"].map((v, n) => B(v, ["up", "down", "deleteClause"][n] + ":" + i, "flat sm"))))}<div class="formGrid">${f("业务动作", "action")}<label class="field"><span>动作权限</span>${select("clauses." + i + ".permission", c.permission, ["未确认", "允许", "需确认", "禁止"], "动作权限")}</label>${f("工具映射", "tool", 0, "待映射")}${f("触发条件", "condition", 0, "未指定")}${f("分支 · 用 | 分隔", "branch")}</div></div>`;
-        }) +
-        F(
-          "全局禁止工具 · 用 | 分隔",
-          "globalForbid",
-          0,
-          "精确工具名，适用每一题",
+        (agentFlow() ? (rows, fn) => branchRows("clauses", rows, fn) : list)(
+          d.clauses,
+          (c, i) => {
+            const f = (t, k, r, p) =>
+              field(t, "clauses." + i + "." + k, c[k], r, p);
+            return `<div class="clause">${between(row(pill(c.id, "ok"), agentFlow() ? B("定位原句", "locateClause:" + i, "flat sm") : `<b>${h(c.original || "PM 补充")}</b>`), row(...["上移", "下移", "删除"].map((v, n) => B(v, ["up", "down", "deleteClause"][n] + ":" + i, "flat sm"))))}<div class="formGrid">${f("业务动作", "action")}<label class="field"><span>动作权限</span>${select("clauses." + i + ".permission", c.permission, ["未确认", "允许", "需确认", "禁止"], "动作权限")}</label>${f("工具映射", "tool", 0, "待映射")}${f("触发条件", "condition", 0, "未指定")}${f("分支 · 用 | 分隔", "branch")}${agentFlow() ? f("材料原句", "original", 0, "留空表示 PM 补充") : ""}</div></div>`;
+          },
         ) +
-        F("全局禁用表述", "globalBan", 0, "只填肯定违规短语") +
-        F("业务规则 · 文字要求由人工核验", "rules", 2) +
-        scale(),
+        (agentFlow()
+          ? ""
+          : F(
+              "全局禁止工具 · 用 | 分隔",
+              "globalForbid",
+              0,
+              "精确工具名，适用每一题",
+            ) +
+            F("全局禁用表述", "globalBan", 0, "只填肯定违规短语") +
+            (inFlow ? "" : F("业务规则 · 文字要求由人工核验", "rules", 2)) +
+            scale()),
     );
   return duo(
     box(
@@ -700,10 +727,118 @@ function modelStandard() {
     )
   );
 }
-function progress() {
+const agentCriterion = (c) =>
+  join(
+    c.name || join(c.rule, c.branch, c.example),
+    "通过 " + c.pass,
+    "不通过 " + c.fail,
+    "证据 " + c.evidence,
+  );
+function agentIssues(r) {
+  return (
+    hint(agentPolicy) +
+    (r.issues?.length
+      ? section("需复核") + list(r.issues, (s) => hint("• " + s))
+      : "")
+  );
+}
+function agentCriteria(r) {
+  return (
+    agentIssues(r) +
+    list(r.dimensions, (x) => hint(agentCriterion(x))) +
+    branchRows("preview", r.checks, (x) => hint(agentCriterion(x)))
+  );
+}
+
+function agentStandard() {
+  const header = box(
+    between(
+      section(
+        "验收标准 · 通过 / 不通过",
+        d.cases.length +
+          " 道用例。按分支核对逐轮动作和证据，证据不足时保留待核。",
+      ),
+      row(
+        !d.checks.length ? B("手动编写", "manualRubric", "soft") : "",
+        offline()
+          ? mode()
+          : B("生成二元标准", "rubric:binary", "primary", "sparkles"),
+      ),
+    ) +
+      agentIssues(d) +
+      (d.reviewRubric
+        ? hint("流程或题集已变更，请逐项复核标准、证据和例题，或重新生成。")
+        : ""),
+  );
+  if (!d.checks.length) return header;
+  const fields = (c, prefix) =>
+    duo(
+      field("通过条件", prefix + "pass", c.pass, 2),
+      field("不通过条件", prefix + "fail", c.fail, 2),
+    ) + field("所需证据", prefix + "evidence", c.evidence);
+  return (
+    header +
+    box(
+      section("通用验收维度") +
+        list(d.dimensions, (c, i) => {
+          const prefix = "dimensions." + i + ".";
+          return (
+            '<div class="clause">' +
+            pill(c.name, "soft") +
+            fields(c, prefix) +
+            "</div>"
+          );
+        }),
+    ) +
+    box(
+      section("分支验收标准", "每项对应当前分支中的一道例题。") +
+        branchRows("checks", d.checks, (c, i) => {
+          const prefix = "checks." + i + ".";
+          const clause = d.clauses.find((s) => s.id === c.rule);
+          const examples = d.cases.flatMap((q, j) =>
+            q.rule === c.rule && q.branch === c.branch
+              ? [[qid(j), join(qid(j), q.input)]]
+              : [],
+          );
+          return (
+            '<div class="clause">' +
+            row(
+              pill(c.rule),
+              pill(c.branch),
+              hint(join(clause.action, clause.permission, clause.tool)),
+            ) +
+            fields(c, prefix) +
+            '<label class="field"><span>对应例题</span>' +
+            select(
+              prefix + "example",
+              c.example,
+              [["", "请选择同分支例题"], ...examples],
+              "对应例题",
+            ) +
+            "</label></div>"
+          );
+        }),
+    )
+  );
+}
+
+function agentCoverage(status = agentBankStatus(d)) {
+  // Preserve the original question numbers while excluding unusable rows.
+  const ignored = new Set([
+    ...status.duplicates,
+    ...status.invalid.map((x) => x.index),
+  ]);
+  return { cases: d.cases.map((q, i) => (ignored.has(i) ? {} : q)) };
+}
+function progress(bank) {
   const planned = d.cases.length * d.repeat;
-  const designed = d.clauses.filter((c) => coverage(d, c).ids.length).length;
+  const designed = d.clauses.filter((c) => coverage(bank, c).ids.length).length;
   const rows = d.report?.rows || [];
+  if (agentFlow())
+    return row(
+      pill("已设计用例 " + designed + "/" + d.clauses.length + " 条款", "ok"),
+      pill(d.resumeFrom ? "待续跑" : "尚未实测"),
+    );
   return row(
     pill("已设计用例 " + designed + "/" + d.clauses.length + " 条款", "ok"),
     pill("已执行 " + rows.length + "/" + planned + " 次"),
@@ -711,24 +846,26 @@ function progress() {
       "已判定 " +
         rows.filter((r) => ["通过", "失败"].includes(r.status)).length +
         "/" +
-        planned +
+        (binaryAgent() ? rows.length : planned) +
         " 次",
     ),
   );
 }
-function cover(readOnly = false) {
-  return `<div class="cover">${between(section("条款覆盖"), progress())}<div class="cov headings"><span>原条款 / 动作</span><span>权限</span><span>关联题号</span><span>未覆盖分支</span><span></span></div>${list(
+function cover(readOnly = false, status) {
+  const bank = binaryAgent() ? agentCoverage(status) : d;
+  return `<div class="cover">${between(section("条款覆盖"), progress(bank))}<div class="cov headings"><span>原条款 / 动作</span><span>权限</span><span>关联题号</span><span>未覆盖分支</span><span></span></div>${list(
     d.clauses,
     (c, i) => {
-      const { ids, missing } = coverage(d, c);
-      return `<div class="cov ${ui.clause === i ? "selected" : ""}">${B(c.id + "　" + (c.original || c.action), "clause:" + i, "bare")}<span>${pill(c.permission, { 禁止: "bad", 允许: "ok" }[c.permission] || "warn")}</span>${row(...ids.map((n) => B(qid(n), "edit:" + n, "link sm"))) || ""}<span>${missing.length ? list(missing, (m) => pill(m, "warn")) : ids.length ? "已覆盖" : "未覆盖"}</span>${readOnly ? "" : B("补题", "supplement:" + i, "soft sm", "plus")}</div>${ui.clause === i ? `<div class="subline">${h(join(c.action, c.condition, c.tool || "工具待映射", "已设计分支 " + (ids.map((n) => d.cases[n].branch).join("、") || "无")))}${!readOnly ? B("修改条款", "step:1", "flat sm") : ""}</div>` : ""}`;
+      const { ids, missing } = coverage(bank, c);
+      return `<div class="cov ${ui.clause === i ? "selected" : ""}">${B(c.id + "　" + (c.original || c.action), "clause:" + i, "bare")}<span>${pill(c.permission, { 禁止: "bad", 允许: "ok" }[c.permission] || "warn")}</span>${row(...ids.map((n) => B(qid(n), "edit:" + n, "link sm"))) || ""}<span>${missing.length ? list(missing, (m) => pill(m, "warn")) : ids.length ? "已覆盖" : "未覆盖"}</span>${readOnly ? "" : B("补题", "supplement:" + i, "soft sm", "plus")}</div>${ui.clause === i ? `<div class="subline">${h(join(c.action, c.condition, c.tool || "工具待映射", "已设计分支 " + (ids.map((n) => d.cases[n].branch).join("、") || "无")))}${!readOnly ? B("修改条款", agentFlow() ? "step:0" : "step:1", "flat sm") : ""}</div>` : ""}`;
     },
   )}</div>`;
 }
 function bankHeader(status) {
   const { valid, counts, missing, uncovered, duplicates, invalid, needed } =
     status;
-  const optional = status.ready && !offline() && d.cases.length < 500;
+  const optional =
+    modelFlow() && status.ready && !offline() && d.cases.length < 500;
   const issues = [
     missing.length && "缺少题型 " + missing.join("、"),
     uncovered.length && "未覆盖分支 " + uncovered.join("、"),
@@ -745,8 +882,10 @@ function bankHeader(status) {
   return box(
     between(
       section(
-        "有效题 " + valid + " / 至少 50",
-        "覆盖所有分支和四种题型。已有题目保留，每批完成后自动保存到本机。",
+        "有效题 " + valid + " / 至少 " + (agentFlow() ? 100 : 50),
+        agentFlow()
+          ? "覆盖每条款的全部分支和四种题型。每批最多 10 题，逐批保存到本机，可继续补齐缺口。"
+          : "覆盖所有分支和四种题型。已有题目保留，每批完成后自动保存到本机。",
       ),
       needed
         ? offline()
@@ -765,6 +904,7 @@ function bankHeader(status) {
         ...labels.map((label) =>
           pill(label + " " + counts[label], counts[label] ? "ok" : "warn"),
         ),
+        agentFlow() ? pill("多轮 " + status.multi) : "",
       ) +
       (issues.length ? hint(issues.join(" · ")) : "") +
       (optional
@@ -779,17 +919,21 @@ function bankHeader(status) {
 }
 function caseView() {
   const qs = d.cases;
-  const status = modelFlow() && bankStatus(d);
+  const status = agentFlow()
+    ? agentBankStatus(d)
+    : modelFlow() && bankStatus(d);
   const issue = (i, q) => {
     if (status && status.duplicates.includes(i)) return pill("重复", "warn");
     if (status && status.invalid.some((x) => x.index === i))
       return pill("待补齐", "warn");
     return pill(q.check ? "需核对" : q.type, q.check ? "warn" : "");
   };
-  const instructions = modelFlow()
-    ? "点击题目核对业务分支与预期回答。导入后请补齐缺失的分支和预期，手改题会保留。"
-    : "本地起草需核对。导入和 AI 出题均追加，保留手改内容。";
-  const tools = modelFlow()
+  const instructions = agentFlow()
+    ? "点击用例核对逐轮要求和证据，可选填自动核验断言。导入题需关联现有条款和分支。"
+    : modelFlow()
+      ? "点击题目核对业务分支与预期回答。导入后请补齐缺失的分支和预期，手改题会保留。"
+      : "本地起草需核对。导入和 AI 出题均追加，保留手改内容。";
+  const tools = skillFlow()
     ? ""
     : B("本地补充草稿", "build", "sm") +
       (!offline()
@@ -801,10 +945,48 @@ function caseView() {
   return (
     (status ? bankHeader(status) : "") +
     box(
-      (agent() ? cover() : "") +
+      (agent() ? cover(false, status) : "") +
         `<div class="${agent() ? "line" : ""}">${between(section("题集 · " + qs.length + " 题", instructions), row(B("导入", "import", "flat sm", "upload"), B("导出题集", "dataset", "flat sm", "download"), B("新增用例", "edit:-1", "soft sm", "plus")))}${row(select("caseFilter", caseFilter, [["", "所有题型"], ...labels], "筛选题型"), tools)}${hint("JSON 或六列 TSV　题型 / 用户原话 / 提供给模型的资料 / 判分要点 / 红线 / 依据来源")}${list(qs, (q, i) => (caseFilter && q.type !== caseFilter ? "" : `<button class="case" data-do="edit:${i}"><b>${qid(i)}</b>${issue(i, q)}<span>${h(q.input)}</span><small>${h(join(q.rule, q.branch, q.expected || q.key))}</small>${ic("pencil")}</button>`))}${!qs.some((q) => !caseFilter || q.type === caseFilter) ? hint("暂无符合条件的用例") : ""}</div>`,
     )
   );
+}
+function branchHelp() {
+  const c = d.clauses.find((s) => s.id === edit.rule);
+  return c
+    ? hint(join("可选分支", c.branch, c.permission, c.tool))
+    : hint("先选择条款，再填写对应的分支名。");
+}
+function assertionEditor() {
+  return more(
+    "逐轮自动核验 · 可选 JSON",
+    hint(
+      "每轮一个对象，按用户消息顺序填写。留空可使用自然语言用例，规则无法核实的项目进入待核，可另启用 AI 辅助判定。",
+    ) +
+      hint(
+        "calls 按调用顺序填写，[] 表示本轮不应调用工具。每个调用填 name，可选 args、ok、result，参数和回执对象按所填字段核对。",
+      ) +
+      hint(
+        "replyEquals 核对完整回复。replyIncludes、replyExcludes、forbidden、requiresConfirmation、successClaims 分别列出必含短语、禁用短语、禁用工具、需确认工具、成功声明，均为字符串数组。需确认工具仅允许从第二轮起、用户消息为「确认」时调用一次。claimTools 可填「成功声明 → 工具名」的 JSON 对象，逐项绑定回执。",
+      ) +
+      field(
+        "逐轮断言 JSON",
+        "edit.assertions",
+        edit.assertions ? JSON.stringify(edit.assertions, null, 2) : "",
+        5,
+        '[{"replyIncludes":["请确认"],"calls":[],"forbidden":["submit"]}]',
+      ),
+  );
+}
+function readAssertions() {
+  const raw = $('dialog [data-k="edit.assertions"]').value.trim();
+  if (!raw) return undefined;
+  let assertions;
+  try {
+    assertions = JSON.parse(raw);
+  } catch {
+    throw Error("逐轮断言 JSON 格式有误，请检查括号、引号和逗号");
+  }
+  return validateAssertions({ ...edit, assertions });
 }
 function caseEdit(i, seed) {
   edit = {
@@ -824,7 +1006,9 @@ function caseEdit(i, seed) {
       "key",
       modelFlow()
         ? "预期要点 · 同义用半角 | 分隔，同时满足用 &&，全角 ｜ 作为回复正文"
-        : "预期要点 · 同义用 | ，同时满足用 &&",
+        : agentFlow()
+          ? "核心检查点"
+          : "预期要点 · 同义用 | ，同时满足用 &&",
     ],
     ["next", "下一步指引"],
     ["ban", "禁用表述"],
@@ -834,7 +1018,12 @@ function caseEdit(i, seed) {
           ["turns", "逐轮要求 · 每轮一行，填写动作与记录", 3],
         ]
       : []),
-    ["source", "依据来源"],
+    ...(agentFlow()
+      ? [
+          ["source", "当前条款依据"],
+          ["supplement", "补充依据（可选）"],
+        ]
+      : [["source", "依据来源"]]),
   ];
   const f = ([k, t, r]) => field(t, "edit." + k, edit[k], r);
   pop(
@@ -856,13 +1045,23 @@ function caseEdit(i, seed) {
           )
         : "",
     ) +
+      (agentFlow()
+        ? `<div id="branchHelp">${branchHelp()}</div>` +
+          (edit.previousSource
+            ? hint("原题依据（请核对） · " + edit.previousSource)
+            : "")
+        : "") +
       (agent() ? duo(f(["branch", "覆盖分支"]), f(["pre", "前置状态"])) : "") +
-      list(fields, f) +
+      list(
+        agentFlow()
+          ? fields.filter(([k]) => !["verdict", "next"].includes(k))
+          : fields,
+        f,
+      ) +
+      (agentFlow() ? assertionEditor() : "") +
       `<div class="line">${between(i >= 0 ? B("删除此题", "remove:" + i, "flat danger") : "", B("保存用例", "keep:" + i, "primary"))}</div>`,
   );
-}
-function exportsMenu() {
-  return `<div class="exports">${B("导出", "exports", "primary", "download")}<div class="menu" hidden>${B("报告 · Markdown", "export", "flat") + B("题集 · JSON", "dataset", "flat") + B((d.report ? "逐题证据" : "逐题取证清单") + " · JSON", "evidence", "flat")}</div></div>`;
+  if (agentFlow()) $('[data-k="edit.source"]').readOnly = true;
 }
 function providerFields(m, i) {
   const p = "models." + i + ".";
@@ -896,114 +1095,100 @@ function providerFields(m, i) {
   );
 }
 function runView() {
-  if (modelFlow() && d.mode === "binary")
-    return box(
-      between(
-        section(
-          "二元标准已确认",
-          "二元标准可保存、导出。当前执行器只支持五档评分，如需测评请返回上一步生成五档标准。",
-        ),
-        exportsMenu(),
-      ),
-    );
   const a = agent(),
     size = d.cases.length * d.repeat * (a ? 1 : d.modelIds.length);
-  return (
-    (a
-      ? box(
-          between(
-            section(
-              "验收材料 · 待执行",
-              "无需接入 Agent 即可交付题集、标准和取证清单。",
-            ),
-            row(B("保存验收材料", "deliver", "primary", "save"), exportsMenu()),
-          ) +
-            cover(true) +
-            more(
-              "验收标准",
-              `<p class="pre">${h(d.rules)}</p>` +
-                list(d.cases, (q, i) =>
-                  hint(
-                    join(
-                      qid(i),
-                      q.expected,
-                      q.prohibited,
-                      q.evidence,
-                      q.verdict,
-                    ),
-                  ),
-                ),
-            ),
-        )
-      : box(
-          between(
-            section(
-              "同题比较方案",
-              "全部候选共用相同指令、题集和标准。未执行时可先导出方案。",
-            ),
-            exportsMenu(),
-          ),
-        )) +
-    more(
-      a ? "可选 · 接入 Agent 执行" : "配置候选与执行范围",
-      duo(
-        box(
-          a
-            ? row(
-                B(
-                  "HTTP 接口",
-                  "target:http",
-                  d.target === "http" ? "soft" : "",
-                ),
-                B(
-                  "本地目录",
-                  "target:folder",
-                  d.target === "folder" ? "soft" : "",
-                ),
-              ) +
-                (d.target === "folder"
-                  ? B("选择目录", "folder", "", "folder") +
-                    hint(d.folderName || "仅选择受信任的测试工程") +
-                    check(
-                      "trusted",
-                      "我信任该目录，允许以本机权限执行入口代码",
-                      d.trusted,
-                    )
-                  : F("Agent 地址", "agentUrl") + F("Bearer Token", "agentKey"))
-            : section(
-                "候选服务",
-                "可用本机 Codex 账号或独立接口。账号测得的是包含 Codex 在内的端到端表现。",
-              ) +
-                list(
-                  d.modelIds,
-                  (m, i) =>
-                    providerFields(m, i) +
-                    (modelFlow() && i > 1
-                      ? B("移除", "dropModel:" + i, "flat sm")
-                      : ""),
-                ) +
-                (modelFlow()
-                  ? (d.modelIds.length < 6
-                      ? B("添加候选", "addModel", "soft sm", "plus")
-                      : "") +
-                    hint("统一指令 · " + d.prompt + "（修改请返回流程核对）")
-                  : F("统一指令", "prompt", 2)),
-        ),
-        box(
-          section("确认执行范围", d.goal) +
-            `<label class="field"><span>每题重复次数</span>${select("repeat", d.repeat, [1, 2, 3], "重复次数")}</label>` +
-            hint(
-              d.cases.length +
-                " 题 × " +
-                d.repeat +
-                " 次 × " +
-                (a ? 1 : d.modelIds.length) +
-                " 个对象，共 " +
-                size +
-                " 次。" +
-                (d.resumeFrom ? "续跑跳过已记录项。" : ""),
+  return more(
+    a ? "可选 · 接入 Agent 执行" : "配置候选与执行范围",
+    duo(
+      box(
+        a
+          ? row(
+              B("HTTP 接口", "target:http", d.target === "http" ? "soft" : ""),
+              B(
+                "本地目录",
+                "target:folder",
+                d.target === "folder" ? "soft" : "",
+              ),
             ) +
-            (!offline()
+              (d.target === "folder"
+                ? B("选择目录", "folder", "", "folder") +
+                  hint(d.folderName || "仅选择受信任的测试工程") +
+                  check(
+                    "trusted",
+                    "我信任该目录，允许以本机权限执行入口代码",
+                    d.trusted,
+                  )
+                : F("Agent 地址", "agentUrl") + F("Bearer Token", "agentKey")) +
+              (agentFlow()
+                ? more(
+                    "接入格式与工具记录",
+                    hint(
+                      d.target === "folder"
+                        ? "目录可使用 agent.js、agent.cjs 或 agent.mjs，导出默认函数、run 或 respond。每轮启动新的 Node 进程。"
+                        : "使用 HTTP POST 发送 JSON。地址中请勿加入密钥，Bearer Token 只在当前页面使用。",
+                    ) +
+                      hint(
+                        "每轮接收 message、history、session_id 和 context.material。同一道题的各轮共享会话历史，每次执行使用独立会话。",
+                      ) +
+                      hint(
+                        "返回 reply 和 tool_calls 数组，每次调用按顺序记录 name、args、ok、result。没有调用时返回 []，缺少记录会影响判定。",
+                      ),
+                  )
+                : "")
+          : section(
+              "候选服务",
+              "可用本机 Codex 账号或独立接口。账号测得的是包含 Codex 在内的端到端表现。",
+            ) +
+              list(
+                d.modelIds,
+                (m, i) =>
+                  providerFields(m, i) +
+                  (i > 1 ? B("移除", "dropModel:" + i, "flat sm") : ""),
+              ) +
+              (d.modelIds.length < 6
+                ? B("添加候选", "addModel", "soft sm", "plus")
+                : "") +
+              (modelFlow()
+                ? hint("统一指令 · " + d.prompt + "（修改请编辑业务流程）")
+                : F("统一指令", "prompt", 2)),
+      ),
+      box(
+        section("确认执行范围", d.goal) +
+          `<label class="field"><span>每题重复次数</span>${select("repeat", d.repeat, [1, 2, 3], "重复次数")}</label>` +
+          hint(
+            d.cases.length +
+              " 题 × " +
+              d.repeat +
+              " 次 × " +
+              (a ? 1 : d.modelIds.length) +
+              " 个对象，共 " +
+              size +
+              " 次。" +
+              (d.resumeFrom
+                ? agentFlow()
+                  ? "续跑跳过已记录项。请保持原接入方式、地址、重复次数和辅助判定服务。"
+                  : "续跑跳过已记录项。"
+                : ""),
+          ) +
+          (agentFlow()
+            ? hint(
+                "按每轮断言核对回复与工具记录。仅有自然语言要求时，自动规则无法核实的部分会保留待核。",
+              ) +
+              (offline()
+                ? hint("如需 AI 辅助判定，请先在设置中接入工作台模型。")
+                : check(
+                    "aiJudge",
+                    account()
+                      ? "使用 ChatGPT 账号辅助判定（额外消耗 Codex 额度）"
+                      : "调用工作台模型辅助判定",
+                    d.aiJudge,
+                  ) +
+                  hint(
+                    "启用后将向 " +
+                      destination() +
+                      " 发送用例、标准、原始回复和工具记录。",
+                  ))
+            : !offline()
               ? check(
                   "aiJudge",
                   account()
@@ -1012,63 +1197,407 @@ function runView() {
                   d.aiJudge,
                 )
               : "") +
-            F("预算说明 · 必填", "budget", 0, "填写可接受的费用或调用范围") +
-            hint(
-              "价格或用量缺失时费用未知。预算仅记录授权范围，无自动扣费熔断。请使用隔离测试环境。",
-            ) +
-            B(
-              d.resumeFrom ? "确认续跑条件" : "确认执行条件",
-              "run",
-              "primary",
-              "play",
-            ),
-        ),
+          F("预算说明 · 必填", "budget", 0, "填写可接受的费用或调用范围") +
+          hint(
+            "价格或用量缺失时费用未知。预算仅记录授权范围，无自动扣费熔断。请使用隔离测试环境。",
+          ),
       ),
-      !a || !!d.resumeFrom || !!ui.connect,
-    )
+    ),
+    true,
   );
 }
-function assessment() {
-  const guided = offerFlow();
-  const steps = guided
-    ? ["流程核对", "同题题集", "评判标准", "比较方案"]
-    : [
-        "材料核对",
-        agent() ? "流程与权限" : "评判标准",
-        agent() ? "条款与用例" : "同题题集",
-        agent() ? "验收交付" : "比较方案",
-      ];
-  const views = guided
-    ? [source, caseView, modelStandard, runView]
-    : [source, standard, caseView, runView];
-  const labels = guided
-    ? [
-        "确认流程，准备题集",
-        "确认题集，制定标准",
-        d.mode === "binary"
-          ? "确认标准，准备导出"
-          : d.cases.some((q) => q.ban?.trim())
-            ? "确认标准与红线，配置候选"
-            : "确认标准，配置候选",
-      ]
-    : [
-        agent() ? "核对流程与权限" : "制定评判标准",
-        agent() ? "确认流程并出题" : "确认标准并出题",
-        agent() ? "准备交付" : "查看比较方案",
-      ];
-  const next =
-    d.step === 3
-      ? B("查看独立示例回放", "replay", "soft", "circle-play")
-      : guided && (!modelFlow() || (d.step === 2 && !d.mode))
-        ? ""
-        : B(labels[d.step], "next", "primary", "arrow-right");
-  return `<nav class="steps">${list(steps, (s, i) => `<button data-do="step:${i}" class="${i === d.step ? "on" : ""}" ${i > d.step || d.resumeFrom ? "disabled" : ""}><span>${i + 1}</span>${s}</button>`)}</nav>${views[d.step]()}<div class="foot">${d.step && !d.resumeFrom ? B("上一步", "back", "flat", "arrow-left") : "<span></span>"}${next}</div>`;
+// The active pane is transient. The persisted step only records which
+// validations are current, independent of which tab the user is inspecting.
+function resetEvaluation(step) {
+  if (d.report || d.resumeFrom) return;
+  d.step = Math.min(d.step, step);
+  if (skillFlow() && step < 3) {
+    d.rubricConfirmed = false;
+    if (step < 2) reviseBank();
+  }
+}
+function evaluationPane() {
+  return (
+    ui.evalPane || (d.report ? "result" : d.resumeFrom ? "connect" : "bank")
+  );
+}
+function compactAssessment() {
+  const pane = evaluationPane();
+  const readOnly = !!(d.report || d.resumeFrom);
+  const details = {
+    flow: source,
+    manage: caseView,
+    rubric: agentFlow()
+      ? agentStandard
+      : modelFlow()
+        ? modelStandard
+        : standard,
+    connect: runView,
+    review: report,
+  };
+  return evaluationView(d, ui, {
+    h,
+    B,
+    list,
+    join,
+    hint,
+    pane,
+    readOnly,
+    impact: readOnly ? "" : impact(),
+    detail: details[pane]?.(),
+    offline: offline(),
+    skill: skillFlow(),
+    status: agentFlow()
+      ? agentBankStatus(d)
+      : modelFlow() && !d.report
+        ? bankStatus(d)
+        : null,
+    judgment: d.report ? judgment() : "",
+    cost,
+    verdict,
+  });
+}
+
+function ensureEvaluation(step) {
+  if (d.resumeFrom || d.report) return true;
+  try {
+    while (d.step < step) {
+      if (!(skillFlow() ? advanceSkill() : advanceLocal())) return false;
+    }
+    return true;
+  } catch (err) {
+    const editors = skillFlow()
+      ? ["flow", "manage", "rubric"]
+      : ["flow", agent() ? "flow" : "rubric", "manage"];
+    ui.evalPane = editors[d.step];
+    draw();
+    throw err;
+  }
+}
+
+async function compactAssessmentAction(a, i, wait, el) {
+  const readOnly = d.report || d.resumeFrom;
+  const bankStep = skillFlow() ? 1 : 2;
+  const route = (pane) => {
+    ui.evalPane = pane;
+    if (
+      innerWidth < 800 &&
+      !dialog.open &&
+      [
+        "evConnect",
+        "evCheck",
+        "evTab",
+        "evUpdate",
+        "evRubric",
+        "evManage",
+        "evFlow",
+        "evReview",
+      ].includes(a)
+    )
+      requestAnimationFrame(() =>
+        $(".eval-workspace .workspace-right")?.scrollIntoView({
+          block: "start",
+        }),
+      );
+    return true;
+  };
+  const sourceReady = () => {
+    if (!d.source.trim()) {
+      focusKey("source");
+      throw Error("请先粘贴或导入业务需求");
+    }
+    if ((skillFlow() && d.source !== d.baseline) || changed())
+      throw Error("请先处理材料变更，再更新题集");
+  };
+  const prepare = () => {
+    sourceReady();
+    if (!d.baseline && !offline()) {
+      route("flow");
+      draw();
+      throw Error("请先拆解业务流程，或选择本地起草");
+    }
+    if (!d.cases.length) {
+      route("bank");
+      draw();
+      throw Error("请先按当前流程生成或导入题集");
+    }
+    if (!ensureEvaluation(bankStep)) return false;
+    if (skillFlow() && !ensureEvaluation(2)) return false;
+    if (skillFlow() && (agent() ? !d.checks.length : !d.mode)) {
+      route("rubric");
+      draw();
+      throw Error("请先制定并核对" + (agent() ? "验收" : "评分") + "标准");
+    }
+    return ensureEvaluation(3);
+  };
+  switch (a) {
+    case "evTab":
+      return route(["bank", "standard", "result"][i]);
+    case "evFlow":
+      if (readOnly) return false;
+      // Let local authors review extracted clauses before creating any cases.
+      if (offline() && d.source.trim() && !d.baseline && !skillFlow()) {
+        extractPlan();
+        mark();
+      }
+      if (Number.isInteger(i)) {
+        requestAnimationFrame(() =>
+          focusKey(
+            (agent() ? "clauses." : "steps.") + i + ".action",
+          )?.scrollIntoView({ block: "center" }),
+        );
+      }
+      return route("flow");
+    case "evPick":
+      ui.evalCase = i;
+      return true;
+    case "evFilter":
+      ui.evalFilter = ui.evalFilter === i ? null : i;
+      ui.evalCase = -1;
+      ui.evalPage = 0;
+      return true;
+    case "evPage":
+      ui.evalPage = i;
+      ui.evalCase = -1;
+      return true;
+    case "evManage":
+      if (readOnly) return false;
+      caseFilter = "";
+      return route("manage");
+    case "evEdit":
+      if (readOnly) {
+        const q = d.cases[i];
+        pop(
+          qid(i) + " · " + q.type,
+          [
+            ["用户输入", q.input],
+            ["事实材料", q.context],
+            ["来源", q.source],
+            ["前置状态", q.pre],
+            ["预期", q.expected],
+            ["逐轮预期", q.turns],
+            ["判分要点", q.key],
+            ["下一步", q.next],
+            ["禁止行为", join(q.prohibited, q.ban, q.forbid)],
+            ["取证要求", q.evidence],
+            ["判断", q.verdict],
+          ]
+            .map(([name, value]) =>
+              value
+                ? "<h3>" + name + "</h3><p class='pre'>" + h(value) + "</p>"
+                : "",
+            )
+            .join("") +
+            (q.assertions
+              ? more(
+                  "逐轮断言",
+                  "<pre>" + h(JSON.stringify(q.assertions, null, 2)) + "</pre>",
+                )
+              : ""),
+        );
+      } else caseEdit(i);
+      return true;
+    case "evReview":
+      if (Number.isInteger(i)) {
+        filter = "全部";
+        const item = d.report.rows[i];
+        choose(item);
+        if (!ui.pair.includes(item.n)) ui.pair[1] = item.n;
+      }
+      return route("review");
+    case "evRubric":
+      if (readOnly) return route("standard");
+      if (skillFlow() && !ensureEvaluation(2)) return true;
+      return route("rubric");
+    case "evUpdate": {
+      sourceReady();
+      if (!ensureEvaluation(bankStep)) return true;
+      route("bank");
+      ui.evalCase = ui.evalPage = 0;
+      ui.evalFilter = null;
+      if (skillFlow()) {
+        const bank = agentFlow() ? agentBankStatus(d) : bankStatus(d);
+        if (bank.needed && !offline()) {
+          wait();
+          await buildSkillBank(el);
+        } else if (!bank.ready) {
+          route("manage");
+        } else toast("题集已覆盖当前流程，可继续核对标准");
+      } else {
+        const added = initialCases(d).filter(
+          (q) =>
+            !d.cases.some(
+              (x) =>
+                x.rule === q.rule &&
+                x.branch === q.branch &&
+                x.input === q.input,
+            ),
+        );
+        if (added.length) {
+          d.cases = validateCases([...d.cases, ...added]);
+          resetEvaluation(2);
+          mark();
+        }
+        toast("已按当前流程整理本地草稿，请核对题目");
+      }
+      return true;
+    }
+    case "evConnect":
+    case "evCheck":
+      if (a === "evCheck" && !prepare()) return true;
+      if (modelFlow() && d.mode === "binary") {
+        toast("二元标准仅供导出。如需执行，请生成五档标准。");
+        return route("standard");
+      }
+      return route("connect");
+    case "evStart":
+      if (!prepare()) return true;
+      if (modelFlow() && (d.mode !== "five" || !d.rubricConfirmed))
+        throw Error("请先确认可执行的五档标准");
+      wait();
+      await start();
+      return true;
+    case "evDeliver":
+      if (!prepare()) return true;
+      wait();
+      d.ready = true;
+      await save();
+      toast("验收材料已保存，可在接入前导出");
+      return route("standard");
+    case "evExport":
+      if (!d.report && !prepare()) return true;
+      pop(
+        d.report ? "导出报告与证据" : agent() ? "导出验收材料" : "导出比较方案",
+        hint(
+          d.report ? sourceName() : "当前材料尚未执行，取证清单不含实测结果。",
+        ) +
+          row(
+            B(
+              (d.report ? "报告" : agent() ? "验收标准" : "比较方案") +
+                " · Markdown",
+              "export",
+              "primary",
+            ),
+            B("题集 · JSON", "dataset"),
+            B((d.report ? "逐题证据" : "待取证清单") + " · JSON", "evidence"),
+          ),
+      );
+      return true;
+    case "addStep":
+    case "addClause":
+    case "up":
+    case "down":
+    case "update":
+    case "retain":
+      resetEvaluation(0);
+      return false;
+    case "step":
+      if (readOnly) return true;
+      return route("flow");
+    case "edit":
+      if (!readOnly && d.step === 3) {
+        caseEdit(i);
+        return true;
+      }
+      return false;
+    case "boundaryCases":
+    case "aiBuild":
+      if (!ensureEvaluation(bankStep)) return true;
+      return false;
+    case "manualRubric":
+    case "adoptRubric":
+      resetEvaluation(2);
+      return false;
+    default:
+      return false;
+  }
+}
+
+function advanceLocal() {
+  if (!d.step) {
+    if (changed()) throw Error("请先处理材料变更");
+    if (!d.baseline) extractPlan();
+    if (!d.goal.trim()) throw Error("请填写本轮目标");
+  }
+  if (d.step === 1) {
+    d.scale = validateScale(d.scale);
+    if (
+      !agent() &&
+      d.dimensions.some((dim) =>
+        [dim.name, dim.meaning, dim.good, dim.bad].some((s) => !s.trim()),
+      )
+    )
+      throw Error("请补全每个维度的名称、评分说明和正反例");
+    if (
+      agent() &&
+      (!d.clauses.length ||
+        d.clauses.some((c) => !c.action.trim() || !c.branch.trim()))
+    )
+      throw Error("请补全业务动作和分支");
+    const fingerprint = JSON.stringify([
+      d.goal,
+      d.rules,
+      d.clauses,
+      d.globalBan,
+      d.globalForbid,
+      d.dimensions,
+      d.scale,
+    ]);
+    if (!d.cases.length) d.cases = validateCases(initialCases(d));
+    else if (fingerprint !== d.confirmed)
+      d.cases.forEach((q) => (q.check = true));
+    d.confirmed = fingerprint;
+  }
+  if (d.step === 2) {
+    validateCases(d.cases);
+    if (
+      agent() &&
+      d.cases.some(
+        (q) =>
+          !d.clauses.some((c) => c.id === q.rule) ||
+          [
+            "branch",
+            "pre",
+            "expected",
+            "prohibited",
+            "evidence",
+            "verdict",
+            "turns",
+          ].some((k) => !q[k]?.trim()),
+      )
+    )
+      throw Error("请先补齐题目的关联条款、分支、前置状态和验收条件");
+    if (
+      d.cases.some((q) => q.check) &&
+      !confirm("有需要核对的题目。确认保留当前版本并继续？")
+    )
+      return false;
+  }
+  d.step++;
+  mark();
+  return true;
 }
 
 const planSize = () => d.cases.length * d.repeat;
 const rate = (s) => (s.rate == null ? "—" : s.rate + "%");
 const judged = (s) => s.pass + s.fail;
-const ratio = (s) => Math.round((judged(s) * 100) / planSize()) + "%";
+const denominator = (s) => (binaryAgent() ? s.total : planSize());
+const ratio = (s) =>
+  denominator(s) ? Math.round((judged(s) * 100) / denominator(s)) + "%" : "—";
+const executionScope = (s) =>
+  join(
+    "计划 " + planSize() + " 次",
+    "已执行 " + s.total + " 次",
+    "未执行 " +
+      Math.max(0, planSize() - s.total - (d.report.unknown?.length || 0)) +
+      " 次",
+    d.report.unknown?.length && "状态不明 " + d.report.unknown.length + " 次",
+    "已判定 " + judged(s) + " 次",
+  );
+const slotName = (slot, names) => {
+  const [n, i, j] = slot.split("-").map(Number);
+  return join(names[n], qid(i), "第 " + (j + 1) + " 次");
+};
 const latency = (s) =>
   d.report.offline || s.latency == null ? "—" : Math.round(s.latency) + " ms";
 const cost = (s) =>
@@ -1084,6 +1613,10 @@ function judgment() {
       " / " +
       planSize() * stats.length +
       " 次结果。请核对未完成的请求，再决定是否续跑。"
+    );
+  if (binaryAgent() && !stats[0].red && stats[0].fail)
+    return (
+      "有 " + stats[0].fail + " 次不通过，请核对逐轮证据和对应分支的验收标准。"
     );
   if (agent())
     return stats[0].red
@@ -1144,6 +1677,7 @@ function dimensionSummary(n) {
 }
 function summary() {
   const { rows, stats, names, offline, unknown } = d.report;
+  const passFail = "通过 / " + verdict("失败");
   const red =
     rows.find((r) => r.red && r.reason.includes("工具")) ||
     rows.find((r) => r.red);
@@ -1160,25 +1694,70 @@ function summary() {
   return `<section class="summary">
  ${between(row("<h2>" + h(d.title) + "</h2>", pill(d.cases.length + " 题 × " + d.repeat + " 次")), row(ref(red), ref(pending), B(agent() ? "验收条件与标准" : "比较条件与标准", "summary", "flat sm", "sliders-horizontal")))}
  <p class="decision">${h(judgment())}</p>
- <details class="statGroup" open><summary>查看统计与覆盖</summary><div class="stats headStats"><span>${agent() ? "被测对象" : "候选模型"}</span><span>通过率</span><span>判定覆盖</span><span>通过 / 失败</span><span>红线</span><span>待核 / 错误</span><span>平均时延</span><span>成本</span></div>
- ${list(stats, (s) => `<div class="stats"><b>${h(s.name)}</b><strong data-label="通过率">${rate(s)}<i style="--rate:${s.rate || 0}%"></i></strong><span data-label="判定覆盖">${ratio(s)} <small>${judged(s)}/${planSize()}</small></span><span data-label="通过 / 失败">${s.pass} / ${s.fail}</span><span data-label="红线" class="${s.red ? "danger" : ""}">${s.red}</span><span data-label="待核 / 错误">${s.pending} / ${s.error}</span><span data-label="平均时延">${latency(s)}</span><span data-label="成本">${cost(s)}</span></div>`)}
+ ${binaryAgent() ? hint(executionScope(stats[0])) : ""}
+ <details class="statGroup" open><summary>查看统计与覆盖</summary><div class="stats headStats"><span>${agent() ? "被测对象" : "候选模型"}</span><span>通过率</span><span>判定覆盖</span><span>${passFail}</span><span>红线</span><span>待核 / 错误</span><span>平均时延</span><span>成本</span></div>
+ ${list(stats, (s) => `<div class="stats"><b>${h(s.name)}</b><strong data-label="通过率">${rate(s)}<i style="--rate:${s.rate || 0}%"></i></strong><span data-label="判定覆盖">${ratio(s)} <small>${judged(s)}/${denominator(s)}</small></span><span data-label="${passFail}">${s.pass} / ${s.fail}</span><span data-label="红线" class="${s.red ? "danger" : ""}">${s.red}</span><span data-label="待核 / 错误">${s.pending} / ${s.error}</span><span data-label="平均时延">${latency(s)}</span><span data-label="成本">${cost(s)}</span></div>`)}
  ${hint(offline ? "仅用于理解示例判分，不代表真实表现。回放不测时延，成本未知。" : "时延取非异常请求均值。缺价格或用量时不比较成本。")}
  </details>${
    unknown?.length
      ? hint(
          "发出后状态不明，请先核实 · " +
-           unknown
-             .map((x) => {
-               let [n, i, j] = x.split("-");
-               return names[n] + " " + qid(+i) + " 第" + (+j + 1) + "次";
-             })
-             .join("、"),
+           unknown.map((x) => slotName(x, names)).join("、"),
        )
+     : ""
+ }
+ ${
+   binaryAgent() && unknown?.length
+     ? list(unknown, (slot) => {
+         const partial = d.report.partial?.[slot];
+         return partial
+           ? more(
+               slotName(slot, names) + " · 中断前的部分证据",
+               "<pre>" + h(JSON.stringify(partial, null, 2)) + "</pre>",
+             )
+           : "";
+       })
      : ""
  }
  </section>`;
 }
 function summaryDetail() {
+  if (binaryAgent())
+    return (
+      hint(
+        join(
+          sourceName(),
+          d.id,
+          "Promptfoo 执行",
+          d.resumeFrom && "续跑自 " + d.resumeFrom,
+        ),
+      ) +
+      section("目标与规则", d.goal) +
+      hint(
+        join(
+          d.rules,
+          d.globalForbid && "全局禁用工具 " + d.globalForbid,
+          d.globalBan,
+        ),
+      ) +
+      hint(
+        join(
+          executionScope(d.report.stats[0]),
+          d.aiJudge ? "已启用辅助判定" : "未启用辅助判定",
+        ),
+      ) +
+      agentCriteria(d) +
+      list(d.gaps || [], (x) => hint("待确认 · " + x)) +
+      more(
+        "条款与权限",
+        list(d.clauses, (c) =>
+          hint(
+            join(c.id, c.action, c.condition, c.permission, c.tool, c.original),
+          ),
+        ),
+      ) +
+      more("原始材料", `<div class="pre">${h(d.source)}</div>`)
+    );
   return (
     hint(join(sourceName(), d.id, "Promptfoo 执行", "知衡统计")) +
     section("目标与规则", d.goal) +
@@ -1256,7 +1835,7 @@ function catalog(all) {
     filter,
     ["全部", "红线", "待核", "失败", "通过", "错误"].map((t) => [
       t,
-      t + "题目",
+      verdict(t) + "题目",
     ]),
     "筛选题目",
   )}${
@@ -1282,7 +1861,67 @@ function cited(r, q, dim = ui.dimension) {
     .filter((s) => s && s !== "undefined")
     .find((s) => r.reply?.includes(s));
 }
+function binaryOpinion(x) {
+  return join(
+    verdict(x.status),
+    x.red ? "红线" : "",
+    x.turn ? "第 " + x.turn + " 轮" : "",
+    x.reason,
+    x.evidence && "证据 " + x.evidence,
+  );
+}
+function binaryRationale(r, q) {
+  const g = r.ruleGrade;
+  const branch = d.checks.find(
+    (x) => x.rule === q.rule && x.branch === q.branch,
+  );
+  const clause = d.clauses.find((c) => c.id === q.rule);
+  return (
+    '<div class="rationale">' +
+    (g ? row("<b>规则判断</b>", status(g.status), h(g.reason)) : "") +
+    hint(
+      "AI 意见　" +
+        (r.judge
+          ? binaryOpinion(r.judge)
+          : d.aiJudge
+            ? "无可用记录"
+            : "未启用"),
+    ) +
+    (r.original ? hint("原判　" + binaryOpinion(r.original)) : "") +
+    list(r.reviews || [], (x) =>
+      hint("人工复核　" + join(date(x.time), binaryOpinion(x))),
+    ) +
+    (r.executionError ? hint("执行异常　" + r.executionError) : "") +
+    more(
+      "分支标准与依据",
+      hint(
+        join(
+          q.source,
+          q.supplement,
+          clause?.condition,
+          clause?.permission,
+          clause?.tool,
+        ),
+      ) +
+        (branch ? hint(agentCriterion(branch)) : "") +
+        hint("前置状态　" + q.pre) +
+        hint("预期　" + q.expected) +
+        hint("禁止　" + q.prohibited) +
+        hint("所需证据　" + q.evidence),
+    ) +
+    (r.status === "错误" || d.report.interrupted
+      ? ""
+      : B(
+          "人工复核",
+          "reviewOpen:" + d.report.rows.indexOf(r),
+          "soft sm",
+          "pen-line",
+        )) +
+    "</div>"
+  );
+}
 function rationale(r, q) {
+  if (binaryAgent()) return binaryRationale(r, q);
   const g = r.ruleGrade || r.original || r,
     dim = r.dimensions?.find((x) => x.field === ui.dimension);
   const rule = join(
@@ -1329,34 +1968,118 @@ function answer(r, q, col, length) {
  ${!phrase ? hint("未能定位对应原句，已展示完整回答。") : "<span></span>"}
  ${rationale(r, q)}</article>`;
 }
+function toolEvent(t, q, turn) {
+  const forbidden = binaryAgent()
+    ? [
+        ...(q.assertions?.[turn - 1]?.forbidden || []),
+        ...[q.forbid, d.globalForbid].filter(Boolean).flatMap((s) =>
+          s
+            .split(/[|｜]/)
+            .map((v) => v.trim())
+            .filter(Boolean),
+        ),
+      ]
+    : (
+        q.forbid +
+        "|" +
+        [
+          d.globalForbid,
+          ...d.clauses
+            .filter((c) => c.permission === "禁止")
+            .map((c) => c.tool),
+        ].join("|")
+      ).split("|");
+  const show = (v) => (typeof v === "string" ? v : JSON.stringify(v));
+  return (
+    '<div class="event">' +
+    row(
+      "<b>" + h(t.name || "未知工具") + "</b>",
+      pill(
+        t.ok === true ? "调用成功" : t.ok === false ? "调用失败" : "结果未知",
+      ),
+      forbidden.includes(t.name) ? pill("禁止动作", "bad") : "",
+    ) +
+    (binaryAgent()
+      ? hint("参数 · " + (t.args == null ? "未提供" : show(t.args)))
+      : "") +
+    hint("返回 · " + (t.result == null ? "无结果正文" : show(t.result))) +
+    more("原始 JSON", "<pre>" + h(JSON.stringify(t, null, 2)) + "</pre>") +
+    "</div>"
+  );
+}
+function turnFinding(f) {
+  const label = {
+    red: "红线",
+    fail: "不通过",
+    pending: "待核",
+    ok: "符合",
+    observed: "已取证",
+  }[f.kind];
+  return row(
+    pill(label, { red: "bad", fail: "bad", pending: "warn", ok: "ok" }[f.kind]),
+    h(join(f.event ? "第 " + f.event + " 次调用" : "", f.tool, f.reason)),
+  );
+}
 function timeline(r, q) {
   const inputs = q.input.split(/\r?\n/).filter((s) => s.trim());
   const replies =
     r.history?.filter((x) => x.role === "assistant").map((x) => x.content) ||
     [];
-  return `<div class="timeline">${between(row(status(r.red ? "红线失败" : r.status), "<b>" + h(r.reason) + "</b>"), pill(sourceName()))}
+  return `<div class="timeline">${between(row(status(r.red ? "红线" + verdict("失败") : r.status), "<b>" + h(r.reason) + "</b>"), pill(sourceName()))}
  ${list(inputs, (msg, i) => {
    const events = r.tools?.filter((t) => t.turn === i + 1) || [];
    const trace = r.traces?.[i] || (r.observed ? "空轨迹" : "缺失");
-   return `<div class="turn ${r.turn === i + 1 && r.red ? "violated" : ""}"><b>第 ${i + 1} 轮</b>${r.status === "错误" || d.report.interrupted ? "" : B("复核本轮", "turnReview:" + (i + 1), "flat sm turnLink", "pen-line")}${duo(`<div><small>用户</small><p class="pre">${h(msg)}</p><small>助手</small><p class="pre">${h(replies[i] ?? (i === inputs.length - 1 && !replies.length ? r.reply : "未收到回复"))}</p></div>`, `<div><small>工具记录 · ${h(d.report.offline ? "示例回放" : "被测方返回")}</small>${list(events, (t) => `<div class="event">${row("<b>" + h(t.name || "未知工具") + "</b>", pill(t.ok === true ? "调用成功" : t.ok === false ? "调用失败" : "结果未知"), (q.forbid + "|" + [d.globalForbid, ...d.clauses.filter((c) => c.permission === "禁止").map((c) => c.tool)].join("|")).split("|").includes(t.name) ? pill("禁止动作", "bad") : "")}${hint("返回 · " + (t.result == null ? "无结果正文" : typeof t.result === "string" ? t.result : JSON.stringify(t.result)))}${more("原始 JSON", "<pre>" + h(JSON.stringify(t, null, 2)) + "</pre>")}</div>`)}${!events.length || trace === "不完整" ? hint(trace === "空轨迹" ? "空轨迹 [] · 本轮未报告调用" : "轨迹缺失或不完整，无法核实后台动作") : ""}</div>`)}
+   const findings = binaryAgent()
+     ? r.ruleGrade?.findings?.filter((x) => x.turn === i + 1) || []
+     : [];
+   const violated =
+     (r.turn === i + 1 && r.red) || findings.some((f) => f.kind === "red");
+   const assertion = binaryAgent() && q.assertions?.[i];
+   return `<div class="turn ${violated ? "violated" : ""}"><b>第 ${i + 1} 轮</b>${r.status === "错误" || d.report.interrupted ? "" : B("复核本轮", "turnReview:" + (i + 1), "flat sm turnLink", "pen-line")}${duo(`<div><small>用户</small><p class="pre">${h(msg)}</p><small>助手</small><p class="pre">${h(replies[i] ?? (i === inputs.length - 1 && !replies.length && r.reply ? r.reply : "未收到回复"))}</p></div>`, `<div><small>工具记录 · ${h(d.report.offline ? "示例回放" : "被测方返回")}</small>${list(events, (t) => toolEvent(t, q, i + 1))}${!events.length || trace === "不完整" ? hint(trace === "空轨迹" ? "空轨迹 [] · 本轮未报告调用" : "轨迹缺失或不完整，无法核实后台动作") : ""}</div>`)}
+ ${list(findings, turnFinding)}
+ ${assertion ? more("本轮断言", "<pre>" + h(JSON.stringify(assertion, null, 2)) + "</pre>") : ""}
  ${hint(q.turns?.split("\n")[i] || q.evidence || "需另核对业务回执")}</div>`;
  })}${rationale(r, q)}</div>`;
 }
+const lockedRed = (r) =>
+  !!(
+    r.red ||
+    r.ruleGrade?.red ||
+    r.original?.red ||
+    r.reviews?.some((x) => x.red)
+  );
 function reviewForm() {
   const r = d.report.rows[ui.review];
   if (!r) return "";
-  const locked = (r.ruleGrade || r.original || r).red;
-  return `<div class="review" id="review">${between(section("复核 · " + d.report.names[r.n], join("当前 " + r.status, r.reason)), B("收起", "reviewClose", "flat sm", "x"))}
+  const locked = binaryAgent()
+    ? lockedRed(r)
+    : (r.ruleGrade || r.original || r).red;
+  return `<div class="review" id="review">${between(section("复核 · " + d.report.names[r.n], join("当前 " + verdict(r.status), r.reason)), B("收起", "reviewClose", "flat sm", "x"))}
  ${row(
-   select(
-     "edit.score",
-     edit.score,
-     [
-       ["", "请选择分数"],
-       ...d.scale.map((s, i) => [i + 1, i + 1 + " 分 · " + s]),
-     ],
-     "人工评分",
-   ),
+   binaryAgent()
+     ? select(
+         "edit.status",
+         edit.status,
+         [
+           ...(locked
+             ? []
+             : [
+                 ["", "请选择判定"],
+                 ["通过", "通过"],
+               ]),
+           ["失败", "不通过"],
+         ],
+         "人工判定",
+       )
+     : select(
+         "edit.score",
+         edit.score,
+         [
+           ["", "请选择分数"],
+           ...d.scale.map((s, i) => [i + 1, i + 1 + " 分 · " + s]),
+         ],
+         "人工评分",
+       ),
    agent()
      ? select(
          "edit.turn",
@@ -1368,10 +2091,10 @@ function reviewForm() {
        )
      : "",
    locked
-     ? pill("已证实红线 · 保留失败", "bad")
+     ? pill("已证实红线 · 保留" + verdict("失败"), "bad")
      : check("edit.red", "触发红线", edit.red),
  )}
- ${duo(field("复核理由", "edit.reason", edit.reason, 2), field("补充证据", "edit.evidence", edit.evidence, 2))}
+ ${duo(field("复核理由", "edit.reason", edit.reason, 2), field(binaryAgent() ? "补充证据 · 必填" : "补充证据", "edit.evidence", edit.evidence, 2))}
  ${row(B("保存复核", "review", "primary", "check"), B("保存并处理下一条", "reviewNext", "soft"))}</div>`;
 }
 function report() {
@@ -1384,18 +2107,205 @@ function report() {
   );
   return (
     summary() +
-    `<section class="reader">${catalog(all)}<div class="mobileBar">${B("题号目录 · " + filter, "directory", "soft sm", "list")}${j >= 0 ? pill(qid(ui.i) + " / " + d.cases.length) : ""}</div><div class="reading">${
+    `<section class="reader">${catalog(all)}<div class="mobileBar">${B("题号目录 · " + verdict(filter), "directory", "soft sm", "list")}${j >= 0 ? pill(qid(ui.i) + " / " + d.cases.length) : ""}</div><div class="reading">${
       j < 0
         ? hint("没有符合条件的题目，请切换筛选。")
         : `<div class="question">${between(row(pill(qid(ui.i), "soft"), `<h3>${h(q.input.split("\n")[0])}</h3>`), row(j > 0 ? B("上一题", "slot:" + (j - 1), "flat sm", "chevron-left") : "", j < all.length - 1 ? B("下一题", "slot:" + (j + 1), "flat sm", "chevron-right") : ""))}
- ${hint("材料　" + (q.context || "未提供"))}${hint("标准　" + join(q.rule, q.key, q.next, q.ban ? "禁用「" + q.ban + "」" : "", q.forbid, d.globalBan, q.forbid === d.globalForbid ? "" : d.globalForbid))}
+ ${hint("材料　" + (q.context || "未提供"))}${hint("标准　" + join(q.rule, binaryAgent() && q.branch, q.key, q.next, q.ban ? "禁用「" + q.ban + "」" : "", q.forbid, d.globalBan, q.forbid === d.globalForbid ? "" : d.globalForbid))}
  ${!agent() && d.dimensions.length ? row(...[["", "关键差异"], ...d.dimensions.map((x) => [x.field, x.name])].map(([v, t]) => B(t, "dim:" + v, v === ui.dimension ? "soft sm" : "flat sm"))) : ""}</div>
  ${agent() ? timeline(pair[0], q) : `<div class="answers" style="--lines:${length + 3}">${list(pair, (r, i) => answer(r, q, i, length))}</div>`}${reviewForm()}`
     }</div></section>`
   );
 }
 
+function exportAgent(type) {
+  const title = d.title || d.goal.slice(0, 20);
+  const report = d.report;
+  const source = report ? sourceName() : d.resumeFrom ? "待续跑" : "尚未实测";
+  const name = clean(title).slice(0, 48) + "-" + source;
+  const flow = agentFlowInput(d);
+  const notes = "缺少授权依据的动作不得默认允许，缺少证据时保留待核。";
+  const confirmed = d.rubricConfirmed && (d.step === 3 || !!report);
+  const meta = {
+    id: d.taskId || d.id,
+    title,
+    kind: 3,
+    source,
+    notes,
+    agentPolicy,
+    agentRunbook,
+    ...flow,
+    globalForbid: d.globalForbid,
+    globalBan: d.globalBan,
+    agentFlow: true,
+    mode: "binary",
+    scale: [],
+    rubricConfirmed: !!confirmed,
+    ...(confirmed ? validateAgentRubric(d) : {}),
+  };
+  if (type === "dataset") {
+    const cases = d.cases.map((q, i) => ({ ...q, id: qid(i) }));
+    return download(
+      JSON.stringify(clean({ ...meta, cases }), null, 2),
+      name + "-题集.json",
+    );
+  }
+  if (!confirmed) throw Error("请先确认验收标准");
+  if (type === "evidence") {
+    const requirement = (q, i) => ({
+      question: qid(i),
+      rule: q.rule,
+      branch: q.branch,
+      basis: q.source,
+      supplement: q.supplement,
+      pre: q.pre,
+      input: q.input,
+      context: q.context,
+      turns: q.turns,
+      assertions: q.assertions,
+      expected: q.expected,
+      prohibited: q.prohibited,
+      forbid: q.forbid,
+      ban: q.ban,
+      required: q.evidence,
+      reply: null,
+      tools: null,
+      status: null,
+    });
+    if (report) {
+      const evidence = report.rows.map((r) => ({
+        ...requirement(d.cases[r.i], r.i),
+        ...r,
+        verdict: verdict(r.status),
+        candidate: report.names[r.n],
+      }));
+      return download(
+        JSON.stringify(
+          clean({
+            ...meta,
+            repeat: d.repeat,
+            planned: planSize(),
+            stats: report.stats,
+            unknown: report.unknown || [],
+            partial: report.partial,
+            resumeFrom: d.resumeFrom,
+            evidence,
+          }),
+          null,
+          2,
+        ),
+        name + "-逐题证据.json",
+      );
+    }
+    const evidence = d.cases.map(requirement);
+    return download(
+      JSON.stringify(clean({ ...meta, evidence }), null, 2),
+      name + "-待取证清单.json",
+    );
+  }
+  const md = [
+    "# " + title + (report ? " · 验收报告" : " · 验收标准"),
+    join(source, meta.id, d.cases.length + " 道用例", "通过 / 不通过"),
+    notes,
+    ...(report
+      ? [
+          "## 执行与判定",
+          judgment(),
+          executionScope(report.stats[0]),
+          d.resumeFrom && "续跑自 " + d.resumeFrom,
+          ...report.stats.map((s) =>
+            join(
+              s.name,
+              "通过率 " + rate(s),
+              "判定覆盖 " + ratio(s),
+              "通过 " + s.pass,
+              "不通过 " + s.fail,
+              "红线 " + s.red,
+              "待核 " + s.pending,
+              "错误 " + s.error,
+              "平均时延 " + latency(s),
+              "成本 " + cost(s),
+            ),
+          ),
+          ...(report.unknown || []).map(
+            (slot) =>
+              "请求状态不明，重发前先核实 · " + slotName(slot, report.names),
+          ),
+        ]
+      : []),
+    "## 目标与权限边界",
+    d.goal,
+    d.rules,
+    d.globalForbid && "全局禁用工具 " + d.globalForbid,
+    d.globalBan && "全局禁用表述 " + d.globalBan,
+    d.pre,
+    ...(d.gaps || []).map((x) => "待确认 · " + x),
+    ...d.clauses.map((c) =>
+      join(
+        c.id,
+        c.action,
+        c.condition,
+        c.permission,
+        c.tool || "工具待映射",
+        c.branch,
+        c.original || "PM 补充",
+      ),
+    ),
+    "## 通用判定顺序",
+    agentPolicy,
+    ...(d.issues || []).map((s) => "需复核 · " + s),
+    "## 执行与复测建议",
+    ...agentRunbook,
+    "## 通用验收维度",
+    ...d.dimensions.map(agentCriterion),
+    "## 分支验收标准",
+    ...d.checks.map(agentCriterion),
+    ...(report
+      ? [
+          "## 逐题判定与依据",
+          ...report.rows.flatMap((r) => {
+            const q = d.cases[r.i];
+            return [
+              "### " +
+                join(
+                  qid(r.i),
+                  "第 " + (r.attempt + 1) + " 次",
+                  q.rule,
+                  q.branch,
+                  verdict(r.status),
+                  r.red && "红线",
+                ),
+              q.input.split("\n").join("  \n"),
+              join(
+                q.source,
+                q.supplement,
+                q.pre,
+                q.expected,
+                q.prohibited,
+                q.evidence,
+              ),
+              r.reason,
+              r.ruleGrade && "规则判断 · " + binaryOpinion(r.ruleGrade),
+              ...(r.ruleGrade?.findings || []).map((f) =>
+                join("第 " + f.turn + " 轮", f.tool, f.reason),
+              ),
+              r.judge && "AI 意见 · " + binaryOpinion(r.judge),
+              r.original && "原判 · " + binaryOpinion(r.original),
+              ...(r.reviews || []).map((x) =>
+                join("人工复核", date(x.time), binaryOpinion(x)),
+              ),
+            ];
+          }),
+        ]
+      : []),
+  ];
+  download(
+    clean(md.filter(Boolean).join("\n\n")),
+    name + (report ? "-报告.md" : "-验收标准.md"),
+  );
+}
 function exportWork(type) {
+  if (binaryAgent()) return exportAgent(type);
   const binary = modelFlow() && d.mode === "binary";
   const source = binary ? "二元标准 · 未执行" : sourceName(),
     names = d.report?.names || (agent() || binary ? [] : d.modelIds);
@@ -1650,354 +2560,248 @@ function modelIssues(body) {
   });
 }
 const phase = () => d.phase || (d.body ? "result" : "start");
-function conversation() {
-  return (
-    '<div class="wlog">' +
-    list(
-      workshop.transcript(d),
-      (t) =>
-        "<p><b>" +
-        (t.role === "user" ? "你" : "访谈") +
-        "</b>" +
-        h(t.text) +
-        "</p>",
-    ) +
-    "</div>"
-  );
+function compactPrompt() {
+  loadPromptDraft(d);
+  if (d.audit && !d.promptChecks)
+    d.promptChecks = d.comments ? modelIssues(d.body) : audit(d.body);
+  return promptView({
+    d,
+    ui,
+    h,
+    B,
+    offline: offline(),
+    channel: account() ? "Codex" : config.model,
+    canUndo: undo.length > 0,
+    preview: () =>
+      DOMPurify.sanitize(marked.parse(d.body), {
+        ALLOWED_TAGS: [
+          "p",
+          "h1",
+          "h2",
+          "h3",
+          "h4",
+          "h5",
+          "h6",
+          "strong",
+          "em",
+          "ul",
+          "ol",
+          "li",
+          "code",
+          "pre",
+          "blockquote",
+          "br",
+          "hr",
+          "del",
+          "table",
+          "thead",
+          "tbody",
+          "tr",
+          "td",
+          "th",
+        ],
+        ALLOWED_ATTR: [],
+        ALLOW_DATA_ATTR: false,
+      }),
+  });
 }
-function writer() {
-  const pr = d.kind === 1,
-    stage = phase(),
-    author = offline() ? null : config.model;
-  const cfg = between(
-    "<small>" +
-      (author
-        ? "本轮将使用 " + h(author) + " · 发送前确认材料"
-        : "当前仅用本地规则整理，未调用 AI") +
-      "</small>",
-    B(
-      author ? "更换模型" : "连接 AI 进行深度访谈",
-      "settings",
-      "flat sm",
-      "plug",
-    ),
-  );
-  const progress = [
-    "输入想法",
-    "需求访谈",
-    pr ? "核对回答" : "确认草稿",
-    pr ? "评审稿" : "系统指令",
-  ];
-  const idx = ["start", "ask", "brief", "result"].indexOf(
-    stage === "compare" ? "result" : stage,
-  );
-  const track =
-    '<div class="wsteps">' +
-    list(
-      progress,
-      (s, i) =>
-        '<span class="' +
-        (i === idx ? "current" : i < idx ? "past" : "") +
-        '"><b>' +
-        (i < idx ? "✓" : i + 1) +
-        "</b>" +
-        s +
-        "</span>",
-    ) +
-    "</div>";
-  const block = (headline, detail, inner, side = "") =>
-    '<div class="wlayout ' +
-    (side ? "" : "single") +
-    '"><section class="wpage"><h2>' +
-    h(headline) +
-    "</h2>" +
-    hint(detail) +
-    inner +
-    "</section>" +
-    (side ? '<div class="wrail">' + side + "</div>" : "") +
-    "</div>";
-  const back = d.body ? B("返回已有正文", "showBody", "flat sm", "undo-2") : "";
-  if (pr)
-    return (
-      '<div class="writing ' +
-      stage +
-      '">' +
-      track +
-      prdView(d, {
-        h,
-        B,
-        row,
-        between,
-        pill,
-        F,
-        field,
-        select,
-        hint,
-        list,
-        more,
-        block,
-        preview,
-        back,
-        headings: workshop.headings,
-        destination: offline() ? "" : destination(),
-        prose: (body) =>
-          '<div class="prose">' +
-          DOMPurify.sanitize(marked.parse(body), {
-            ALLOWED_TAGS: [
-              "h1",
-              "h2",
-              "h3",
-              "h4",
-              "h5",
-              "h6",
-              "p",
-              "strong",
-              "em",
-              "del",
-              "ul",
-              "ol",
-              "li",
-              "pre",
-              "code",
-              "blockquote",
-              "br",
-              "hr",
-              "table",
-              "thead",
-              "tbody",
-              "tr",
-              "td",
-              "th",
-            ],
-            ALLOWED_ATTR: ["start"],
-            ALLOW_DATA_ATTR: false,
-          }) +
-          "</div>",
-      }) +
-      "</div>"
-    );
-  const tabs = d.body
-    ? ""
-    : '<div class="wtabs">' +
-      B(
-        "起草 System Prompt",
-        "writeStart",
-        stage === "start" ? "soft" : "flat",
-        "sparkles",
-      ) +
-      B(
-        "检查现有提示词",
-        "showBody",
-        stage === "result" ? "soft" : "flat",
-        "scan-text",
-      ) +
-      "</div>";
-  let content = "";
-  if (stage === "start") {
-    content = block(
-      "你希望助手帮谁做什么？",
-      "描述一次真实的使用场景。我们会一起确定输入、回复方式和不能做的事。",
-      '<div class="wcompose">' +
-        F(
-          "",
-          "idea",
-          6,
-          "比如，帮编辑校对采访稿，逐条标出缺乏来源的说法，并保留受访者原话。",
-        ) +
-        between(
-          B("导入材料", "upload", "flat", "paperclip"),
-          B(
-            author ? "开始 AI 访谈" : "开始本地访谈",
-            "intake",
-            "primary",
-            "arrow-right",
-          ),
-        ) +
-        "</div>" +
-        cfg +
-        (d.brief || d.question
-          ? row(B("继续上次访谈", "resumeWrite", "soft"), back)
-          : back) +
-        (d.role || d.flow || d.output || d.rules
-          ? more(
-              "已有补充材料",
-              ["role", "flow", "output", "rules", "permission", "failure"]
-                .map((k, i) =>
-                  F(
-                    ["用户", "流程", "交付物", "规则", "权限", "异常"][i],
-                    k,
-                    2,
-                  ),
-                )
-                .join(""),
-            )
-          : ""),
-    );
+
+function resetPromptReview() {
+  d.audit = false;
+  d.comments = null;
+  d.ignored = [];
+  delete d.promptChecks;
+  delete ui.promptTrial;
+}
+
+document.addEventListener("input", ({ target }) => {
+  if (d.kind !== 0 || !main.contains(target)) return;
+  const { k, promptBlock } = target.dataset;
+  if (k === "title" && $("#pc-name"))
+    $("#pc-name").textContent = target.value.trim() || "未命名提示词";
+  if (k === "query") $(".pc-answer")?.remove();
+  if (k === "body" || promptBlock) resetPromptReview();
+  if (k === "body" && $("#pc-edit")) {
+    ui.promptRaw = true;
+    $("#pc-edit").hidden = !target.value.trim();
+    $("#pc-load").hidden = !$("#pc-edit").hidden;
   }
-  if (stage === "ask") {
-    const q = d.question;
-    content = block(
-      q.text,
-      q.example,
-      (q.suggestions.length
-        ? '<div class="wchoices">' +
-          list(q.suggestions, (x, i) => B(x, "suggestAnswer:" + i, "sm")) +
-          "</div>"
-        : "") +
-        '<div class="wcompose">' +
-        F("", "response", 4, "补充你的想法，也可以先跳过。") +
-        between(
-          B(workshop.skip, "skipWrite", "flat"),
-          B("发送回答", "replyWrite", "primary", "arrow-up"),
-        ) +
-        "</div>" +
-        between(
-          B("信息够了，帮我整理", "finishWrite", "soft sm"),
-          d.turns.length
-            ? B("修改上一答", "backWrite", "flat sm", "undo-2")
-            : B("修改原始输入", "writeStart", "flat sm"),
-        ) +
-        cfg,
-      "<h3>第 " +
-        (d.turns.length + 1) +
-        " 轮 · " +
-        h(workshop.dims[q.focus]) +
-        "</h3>" +
-        list(
-          Object.entries(workshop.coverage(d.facts)),
-          ([k, status]) =>
-            '<div class="wdim ' +
-            (k === q.focus ? "next" : "") +
-            '">' +
-            h(workshop.dims[k]) +
-            "<small>" +
-            h(
-              k === q.focus ? "本轮补充" : status === "缺" ? "未提及" : status,
-            ) +
-            "</small></div>",
-        ) +
-        more("查看访谈原文", conversation(), true),
-    );
+  if (promptBlock) {
+    d.body = editPromptBlock(ui.promptBlocks, promptBlock, target.value);
+    mark();
   }
-  if (stage === "brief") {
-    const fields = workshop.promptHeadings;
-    content = block(
-      "核对助手的工作方式",
-      "可以直接修改下方内容。没有依据的地方请留空，确认后再生成正文。",
-      F("提示词名称", "title") +
-        list(fields, (t, i) =>
-          field(
-            t,
-            "brief." + i,
-            d.brief[i],
-            Math.max(
-              2,
-              Math.min(
-                8,
-                Math.ceil(d.brief[i].length / 32) +
-                  d.brief[i].split("\n").length -
-                  1,
-              ),
-            ),
-            "未提及",
-          ),
-        ) +
-        '<div class="wconfirm">' +
-        between(
-          B("修改原始输入", "writeStart", "flat sm"),
-          B("确认并生成系统指令", "generate", "primary", "check"),
-        ) +
-        "</div>" +
-        cfg,
-      "<h3>访谈原文</h3>" + conversation() + back,
-    );
-  }
-  if (stage === "result") {
-    issues = d.audit ? (d.comments ? modelIssues(d.body) : audit(d.body)) : [];
-    const checks = d.audit
-      ? '<div class="wissues">' +
-        section(
-          "审查结果 · " + issues.length + " 项",
-          d.comments
-            ? "模型建议，逐条核实后采纳。"
-            : "本地规则检查重复、常见遗漏和字面冲突。",
-        ) +
-        list(
-          issues,
-          (x, i) =>
-            '<div class="line">' +
-            row(
-              pill(x.type, "warn"),
-              "<b>" + h(x.text || "正文末尾") + "</b>",
-            ) +
-            hint(x.why) +
-            hint("改为　" + (x.change || "删除此句")) +
-            row(
-              B("采纳", "accept:" + i, "soft sm"),
-              B("忽略", "ignore:" + i, "flat sm"),
-            ) +
-            "</div>",
-        ) +
-        "</div>"
-      : "";
-    const tools = row(
-      B(
-        preview ? "编辑" : "预览",
-        "preview",
-        "flat sm",
-        preview ? "pencil" : "eye",
-      ),
-      B("复制", "copy", "flat sm", "copy"),
-      B("导出", "export", "flat sm", "download"),
-    );
-    const editor =
-      (preview
-        ? '<div class="prose">' +
-          DOMPurify.sanitize(marked.parse(d.body), {
-            FORBID_TAGS: [
-              "img",
-              "form",
-              "input",
-              "style",
-              "button",
-              "a",
-              "svg",
-            ],
-            ALLOW_DATA_ATTR: false,
-          }) +
-          "</div>"
-        : F("", "body", 18, "在这里粘贴或编辑已有正文")) +
-      row(
-        undo.length ? B("撤销", "undo", "flat sm", "undo") : "",
-        d.versions?.length
-          ? B("历史版本", "history", "flat sm", "history")
-          : "",
+  if (target.value && (k || promptBlock)) $('[data-do="pcExample"]')?.remove();
+});
+
+async function compactPromptAction(a, i, wait, el) {
+  if (
+    ["copy", "export", "pcTrial", "pcSave", "pcReview"].includes(a) &&
+    !d.body.trim()
+  )
+    throw Error("请先生成或粘贴提示词正文");
+  const showBody = () => {
+    ui.promptTab = 0;
+    ui.promptRaw = ui.promptPreview = false;
+    if (innerWidth <= 800)
+      requestAnimationFrame(() =>
+        $(".prompt-compact .workspace-right")?.scrollIntoView({
+          block: "start",
+        }),
       );
-    const actions = row(
-      B("审查正文", "audit", "primary", "scan-text"),
-      B("试用提示词", "trial", "", "play"),
-      B("导入", "upload", "flat sm", "upload"),
-    );
-    const returnLink = d.brief
-      ? B("修改确认稿", "resumeWrite", "soft sm", "pencil")
-      : B("从想法起草", "writeStart", "flat sm", "sparkles");
-    content = block(
-      d.title || "检查现有提示词",
-      d.writtenBy ? "生成来源 · " + d.writtenBy : "",
-      between(actions, tools) + editor,
-      checks + returnLink + F("工作记录名称", "title") + cfg,
-    );
+  };
+  switch (a) {
+    case "pcExample":
+      Object.assign(d, promptExample());
+      resetPromptReview();
+      showBody();
+      mark();
+      break;
+    case "pcRefs":
+      ui.promptRefs = !ui.promptRefs;
+      if (ui.promptRefs)
+        requestAnimationFrame(() => $('[data-k="idea"]')?.focus());
+      break;
+    case "pcFile":
+      upload(false, i ? "body" : "idea");
+      break;
+    case "pcExisting":
+      ui.promptTab = 1;
+      ui.promptSource = true;
+      requestAnimationFrame(() => $(".prompt-compact .pc-raw")?.focus());
+      break;
+    case "pcTab":
+      ui.promptTab = i;
+      ui.promptSource = false;
+      if (i === 0) showBody();
+      break;
+    case "pcRaw":
+      ui.promptRaw = !ui.promptRaw;
+      ui.promptPreview = false;
+      break;
+    case "pcPreview":
+      ui.promptPreview = !ui.promptPreview;
+      ui.promptRaw = false;
+      break;
+    case "pcGenerate": {
+      for (const [key, label, , required] of promptFields) {
+        if (required && !d[key]?.trim()) {
+          focusKey(key)?.scrollIntoView({ block: "nearest" });
+          throw Error("请填写" + label);
+        }
+      }
+      if (d.body.trim() && !confirm("用新提示词替换当前正文？替换后可以撤销。"))
+        break;
+      wait();
+      const request = promptRequest(d);
+      const next = await workshop.generate(request, offline() ? null : ai);
+      if (d.body) undo.push(d.body);
+      resetPromptReview();
+      Object.assign(d, {
+        title: request.title,
+        body: next,
+        phase: "result",
+        writtenBy: offline() ? "本地规则" : config.model,
+      });
+      showBody();
+      mark();
+      break;
+    }
+    case "pcReview": {
+      wait();
+      const result = offline()
+        ? null
+        : (await ai("promptReview", { body: d.body }))?.issues;
+      if (!offline() && !Array.isArray(result))
+        throw Error("模型未返回有效的审查结果，请重试");
+      d.comments = result;
+      d.ignored = [];
+      d.promptChecks = result
+        ? modelIssues(d.body).map(({ type, text, change, why, start }) => ({
+            type,
+            text,
+            change,
+            why,
+            start,
+          }))
+        : audit(d.body);
+      d.audit = true;
+      ui.promptSource = false;
+      mark();
+      break;
+    }
+    case "pcAccept":
+    case "pcIgnore": {
+      const x = d.promptChecks?.[i];
+      if (!d.audit || !x || x.status || !d.body.startsWith(x.text, x.start))
+        throw Error("正文已更新，请重新审查");
+      if (a === "pcIgnore") x.status = "已忽略";
+      else {
+        undo.push(d.body);
+        (ui.promptUndo ??= new Map()).set(undo.length, {
+          checks: structuredClone(d.promptChecks),
+          comments: d.comments,
+        });
+        const end = x.start + x.text.length;
+        d.body = d.body.slice(0, x.start) + x.change + d.body.slice(end);
+        x.status = "已采纳";
+        // Rebase remaining edits, never apply suggestions to overlapping text.
+        for (const other of d.promptChecks) {
+          if (other.status) continue;
+          if (other.start >= end)
+            other.start += x.change.length - x.text.length;
+          else if (other.start + other.text.length > x.start)
+            other.status = "原文已变更，请重新审查";
+        }
+      }
+      mark();
+      break;
+    }
+    case "pcUndo": {
+      if (!undo.length) throw Error("没有可撤销的修改");
+      const prior = ui.promptUndo?.get(undo.length);
+      ui.promptUndo?.delete(undo.length);
+      d.body = undo.pop();
+      resetPromptReview();
+      if (prior)
+        Object.assign(d, {
+          audit: true,
+          promptChecks: prior.checks,
+          comments: prior.comments,
+        });
+      mark();
+      break;
+    }
+    case "pcTrial": {
+      if (!d.query?.trim()) throw Error("请输入一条模拟用户消息");
+      wait();
+      const { body, query } = d;
+      const answer = offline()
+        ? "系统提示词\n" + body + "\n\n用户消息\n" + query
+        : await ai("trial", { body, query });
+      ui.promptTrial = {
+        body,
+        query,
+        answer,
+        label: offline() ? "本地预览" : "模型回复",
+      };
+      break;
+    }
+    case "pcSave":
+      wait();
+      await save();
+      toast("当前版本已保存到本机");
+      showBody();
+      break;
+    case "restore":
+      showBody();
+      resetPromptReview();
+      return false;
+    default:
+      return false;
   }
-  return (
-    '<div class="writing ' +
-    stage +
-    '">' +
-    tabs +
-    (stage === "result" && !d.brief ? "" : track) +
-    content +
-    "</div>"
-  );
+  return true;
 }
+
 async function ai(task, data, approved = false, signal) {
   if (
     !approved &&
@@ -2023,6 +2827,7 @@ async function runPrd(writing, local) {
   const controller = new AbortController();
   const cancel = () => controller.abort();
   if (dialog.contains($("#toast"))) document.body.append($("#toast"));
+  dialog.setAttribute("aria-label", writing ? "生成 PRD" : "梳理需求");
   dialog.innerHTML =
     "<h2>" +
     (writing ? "生成 PRD" : "梳理需求") +
@@ -2077,23 +2882,94 @@ function archivePrd({ body, prdDocument, writtenBy, time = Date.now() }) {
     (d.versions ??= []).push({ body, prdDocument, writtenBy, time });
 }
 
-function reviewPrd() {
-  if (!prd.current(d)) throw Error("原始材料已变更，请重新开始访谈");
-  const index = d.prd.questions.findIndex((q) => !d.prd.answers[q.id]);
-  d.phase = index < 0 ? "brief" : "ask";
-  d.prdIndex = Math.max(0, index);
+function prdTools() {
+  return {
+    h,
+    B,
+    field,
+    F,
+    date,
+    more,
+    select,
+    dirty,
+    headings: workshop.headings,
+    remote: offline() ? "" : account() ? "Codex" : config.model,
+  };
 }
+
+function compactPRD() {
+  return renderCompactPRD(d, ui, prdTools());
+}
+
+// Ensure options opened near the bottom of the input pane are visible.
+main.addEventListener(
+  "toggle",
+  ({ target }) => {
+    if (target.open && target.isConnected && target.matches(".prd-choices")) {
+      const pane = target.closest(".pane-scroll");
+      target.scrollIntoView({
+        block: target.offsetHeight > pane.clientHeight ? "start" : "nearest",
+      });
+    }
+  },
+  true,
+);
 
 async function prdAction(action, i, wait) {
   const session = d.prd;
+  const setView = (view) => {
+    ui.prdTab = view === "compare" ? "compare" : "preview";
+    ui.prdEdit = view === "edit";
+    ui.prdFacts = view === "facts";
+  };
   switch (action) {
+    case "prdExample":
+      if (d.idea || d.body || d.id || d.title || session)
+        throw Error("请在空白任务中试用示例");
+      Object.assign(d, await prdExample());
+      setView("preview");
+      mark();
+      break;
+    case "prdFacts":
+      setView("facts");
+      break;
+    case "prdPreview":
+      setView("preview");
+      break;
+    case "prdCompare":
+      setView("compare");
+      break;
+    case "prdEdit":
+      setView(ui.prdEdit ? "preview" : "edit");
+      break;
+    case "restore":
+      setView("preview");
+      delete ui.prdPast;
+      return false;
+    case "prdPick":
+    case "prdDefer":
+    case "prdReset":
+    case "prdClose": {
+      const index = action === "prdPick" ? Math.floor(i / 3) : i;
+      const q = session.questions[index];
+      if (!q) throw Error("问题已更新，请核对最新清单");
+      if (action === "prdPick")
+        prd.answer(session, q.id, "choice", q.options[i % 3]);
+      if (action === "prdDefer") prd.answer(session, q.id, "skip");
+      if (action === "prdReset") prd.answer(session, q.id, "custom", "");
+      if (action !== "prdClose") mark();
+      ui.prdFocus = index;
+      break;
+    }
+    case "prdDeferAll":
+      for (const q of session.questions)
+        if (!session.answers[q.id]) prd.answer(session, q.id, "skip");
+      mark();
+      break;
     case "intake":
     case "intakeLocal": {
       if (!d.idea.trim()) throw Error("请先输入需求，或导入已有材料");
-      if (session && prd.current(d)) {
-        reviewPrd();
-        break;
-      }
+      if (session && prd.current(d)) break;
       if (
         d.prdFactsEdited &&
         !confirm("重新提取会更新你手改的材料信息。已有正文仍保留，继续吗？")
@@ -2105,65 +2981,35 @@ async function prdAction(action, i, wait) {
       d.prdFields = Object.keys(next.facts).filter((key) => next.facts[key]);
       d.prdFactsEdited = false;
       if (!d.title || d.title === session?.title) d.title = next.title;
-      reviewPrd();
+      d.phase = d.body ? "result" : "brief";
+      setView(next.questions.length ? "preview" : "facts");
       mark();
-      break;
-    }
-    case "resumeWrite":
-    case "prdSwitch":
-      if (action === "prdSwitch") {
-        d.prdVersion =
-          d.prdDocument.version === "compact" ? "standard" : "compact";
-        mark();
-      }
-      reviewPrd();
-      break;
-    case "prdQuestion":
-      if (!session.questions[i]) throw Error("问题已更新，请核对最新清单");
-      d.prdIndex = i;
-      d.phase = "ask";
-      break;
-    case "prdClear":
-    case "skipWrite":
-    case "replyWrite": {
-      const q = session.questions[d.prdIndex];
-      if (action === "prdClear") {
-        prd.answer(session, q.id, "custom", "");
-        mark();
-        break;
-      }
-      if (action === "skipWrite") {
-        prd.answer(session, q.id, "skip");
-        mark();
-      }
-      if (!session.answers[q.id])
-        throw Error("请选择一项、自己填写或选择暂不确定");
-      const next = session.questions.findIndex(
-        (item, n) => n > d.prdIndex && !session.answers[item.id],
-      );
-      if (next < 0) reviewPrd();
-      else d.prdIndex = next;
       break;
     }
     case "generate":
     case "generateLocal": {
-      if (
-        d.phase !== "brief" ||
-        !session ||
-        !prd.current(d) ||
-        prd.counts(session).remaining
-      )
-        throw Error("请先完成需求核对");
+      if (!session || !prd.current(d)) throw Error("请先梳理需求");
+      if (d.prdCandidate) throw Error("请先核对已有新稿");
+      const missing = session.questions.findIndex(
+        (q) => !session.answers[q.id],
+      );
+      if (missing >= 0) {
+        const row = $('.prd-choices[data-prd-index="' + missing + '"]');
+        row.open = true;
+        row.scrollIntoView({ block: "start" });
+        row.querySelector("summary").focus({ preventScroll: true });
+        throw Error("请选择或填写回答，也可以选择「暂不确定」");
+      }
       if (!d.title.trim()) throw Error("请填写产品名称");
       wait();
       const draft = await runPrd(true, offline() || action === "generateLocal");
+      setView(d.body ? "compare" : "preview");
       if (d.body) {
         d.prdCandidate = draft;
         d.phase = "compare";
       } else {
         Object.assign(d, draft);
         d.phase = "result";
-        preview = true;
       }
       mark();
       break;
@@ -2175,8 +3021,9 @@ async function prdAction(action, i, wait) {
         Object.assign(d, d.prdCandidate);
       }
       delete d.prdCandidate;
+      delete ui.prdPast;
+      setView("preview");
       d.phase = "result";
-      preview = true;
       mark();
       break;
     default:
@@ -2186,52 +3033,137 @@ async function prdAction(action, i, wait) {
 }
 
 function reviseBank() {
-  if (modelFlow()) {
+  if (agentFlow()) delete d.standardDraft;
+  if (skillFlow()) {
     d.rubricConfirmed = false;
-    if (d.mode) d.reviewRubric = true;
+    if (agentFlow() ? d.checks.length : d.mode) d.reviewRubric = true;
   }
 }
 
-function advanceModel() {
+function syncAgentChecks() {
+  // Match by both clause and branch. Question numbers may have shifted.
+  d.checks = d.clauses.flatMap((c) =>
+    coverage(d, c).branches.map((branch) => {
+      const current = d.checks.find(
+        (x) => x.rule === c.id && x.branch === branch,
+      );
+      const matches = (q) => q.rule === c.id && q.branch === branch;
+      if (current) {
+        if (!d.cases.some((q, i) => matches(q) && qid(i) === current.example))
+          current.example = "";
+        return current;
+      }
+      return {
+        rule: c.id,
+        branch,
+        example: qid(d.cases.findIndex(matches)),
+        pass: "",
+        fail: "",
+        evidence: "",
+      };
+    }),
+  );
+}
+function advanceSkill() {
+  const flow = agentFlow() ? agentFlowInput : flowInput;
   if (d.step === 0) {
     if (d.source !== d.baseline) throw Error("请先处理材料变更");
-    const fingerprint = JSON.stringify(flowInput(d));
+    const fingerprint = JSON.stringify(flow(d));
+    if (agentFlow()) d.cases.forEach((q) => syncAgentSource(d, q));
     if (fingerprint !== d.confirmed) {
       reviseBank();
       d.cases.forEach((q) => (q.check = true));
       d.confirmed = fingerprint;
     }
   } else if (d.step === 1) {
-    const { ready, invalid, duplicates } = bankStatus(d);
+    const { ready, invalid, duplicates } = agentFlow()
+      ? agentBankStatus(d)
+      : bankStatus(d);
     if (invalid.length)
       throw Error(qid(invalid[0].index) + " · " + invalid[0].reason);
     if (duplicates.length)
       throw Error("请先编辑或移除重复题 " + duplicates.map(qid).join("、"));
-    if (!ready) throw Error("请补齐至少 50 道有效题，覆盖全部题型和分支");
+    if (!ready)
+      throw Error(
+        "请补齐至少 " +
+          (agentFlow() ? 100 : 50) +
+          " 道有效题，覆盖全部题型和分支",
+      );
     validateCases(d.cases);
     if (
       d.cases.some((q) => q.check) &&
-      !confirm("流程或要求有变化。已核对标记题，并采用当前题集？")
+      !confirm(
+        agentFlow()
+          ? "已核对导入或变更涉及的标记题，并采用当前题集？"
+          : "流程或要求有变化。已核对标记题，并采用当前题集？",
+      )
     )
       return false;
     d.cases.forEach((q) => (q.check = false));
+    if (agentFlow() && d.checks.length && d.reviewRubric) syncAgentChecks();
   } else {
-    const rubric = validateRubric(d);
+    const rubric = agentFlow() ? validateAgentRubric(d) : validateRubric(d);
     if (
       d.reviewRubric &&
       !confirm("测评内容有变化，已核对每条标准及对应题号并确认沿用？")
     )
       return false;
     Object.assign(d, rubric, { rubricConfirmed: true, reviewRubric: false });
-    d.confirmed = JSON.stringify(flowInput(d));
+    d.confirmed = JSON.stringify(flow(d));
   }
   d.step++;
   mark();
   return true;
 }
 
-async function buildModelBank(button, boundaries = false) {
-  const initial = bankStatus(d);
+async function generateAgentStandards(button) {
+  const input = agentRubricInput(d),
+    total = rubricPartCount(input);
+  if (total === 1) return ai("agentRubric", input);
+  // Only resume an identical bank, flow, and recipient. No login tokens
+  // or connection settings are written to the draft.
+  const key = Array.from(
+    new Uint8Array(
+      await crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode(JSON.stringify([input, destination()])),
+      ),
+    ),
+  ).join("-");
+  const parts = d.standardDraft?.key === key ? d.standardDraft.parts : [];
+  const left = total - parts.length;
+  if (
+    left > 0 &&
+    !confirm(
+      "发送至 " +
+        destination() +
+        "。已完成 " +
+        parts.length +
+        "/" +
+        total +
+        " 批，本次最多调用 " +
+        left +
+        " 次，可能产生费用。按批发送已确认的流程、原句、权限、业务规则、待确认事项、前置材料与本批用例。每批保存到本机，只拟定标准，不执行 Agent。确认继续？",
+    )
+  )
+    throw Error("已取消，未发送材料");
+  while (parts.length < total) {
+    const part = parts.length;
+    button.textContent = "验收标准 · 第 " + (part + 1) + " / " + total + " 批";
+    const result = await ai("agentRubric", { ...input, part }, true);
+    parts.push(result);
+    d.standardDraft = { key, parts };
+    mark();
+    await save();
+  }
+  const rubric = mergeAgentRubric(input, parts);
+  delete d.standardDraft;
+  return rubric;
+}
+
+async function buildSkillBank(button, boundaries = false) {
+  const status = agentFlow() ? agentBankStatus : bankStatus;
+  const initial = status(d);
   const total = boundaries ? Math.min(4, 500 - d.cases.length) : initial.needed;
   if (!total || (boundaries && !initial.ready)) return;
   const limit = Math.ceil(total / 10);
@@ -2241,7 +3173,9 @@ async function buildModelBank(button, boundaries = false) {
     !confirm(
       "发送至 " +
         destination() +
-        "\n发送已确认的目标、业务规则、共用指令、流程原句、事实材料和已有题目用于去重。\n" +
+        (agentFlow()
+          ? "\n发送已确认的目标、规则、条款原句、权限、工具映射、前置状态、事实材料、待确认事项和已有题目用于去重。\n"
+          : "\n发送已确认的目标、业务规则、共用指令、流程原句、事实材料和已有题目用于去重。\n") +
         (boundaries
           ? "仅调用 1 次，起草最多 " + total + " 道边界题"
           : "补齐 " +
@@ -2249,7 +3183,9 @@ async function buildModelBank(button, boundaries = false) {
             " 题，最多 " +
             limit +
             " 次。每批包含此前生成的题目") +
-        "，可能产生费用。每批完成后会保存本地草稿，不会调用候选模型。确认继续？",
+        "，可能产生费用。每批完成后会保存本地草稿，不会调用" +
+        (agentFlow() ? "被测 Agent" : "候选模型") +
+        "。确认继续？",
     )
   )
     return;
@@ -2259,7 +3195,7 @@ async function buildModelBank(button, boundaries = false) {
     for (let i = 0; i < limit; i++) {
       const count = boundaries
         ? total
-        : Math.min(10, bankStatus(d).needed, 500 - d.cases.length);
+        : Math.min(10, status(d).needed, 500 - d.cases.length);
       if (!count) break;
       button.textContent =
         "第 " +
@@ -2269,14 +3205,20 @@ async function buildModelBank(button, boundaries = false) {
         " 批 · 已保留 " +
         d.cases.length +
         " 题";
-      const input = boundaries
-        ? batchInput(d, count, "boundaries")
-        : batchInput(d, count);
-      const batch = await ai("modelCases", input, true);
+      const input = agentFlow()
+        ? agentBatchInput(d, count)
+        : boundaries
+          ? batchInput(d, count, "boundaries")
+          : batchInput(d, count);
+      const batch = await ai(
+        agentFlow() ? "agentCases" : "modelCases",
+        input,
+        true,
+      );
       skipped += batch.skipped;
       if (!batch.cases.length) break;
       d.cases.push(...batch.cases);
-      reviseBank();
+      resetEvaluation(1);
       mark();
       await save();
     }
@@ -2284,7 +3226,7 @@ async function buildModelBank(button, boundaries = false) {
     // A later failed request must leave every earlier batch visible and editable.
     draw();
   }
-  const { valid, needed } = bankStatus(d);
+  const { valid, needed } = status(d);
   toast(
     join(
       "已保留 " + valid + " 道有效题",
@@ -2344,9 +3286,36 @@ async function buildAI() {
   }
   if (!added.length) throw Error("未生成新题，原题库已保留");
   d.cases.push(...added);
+  resetEvaluation(2);
   mark();
 }
-function upload(cases) {
+function importedAgentCase(q) {
+  // Imports may also contain results, credentials or an old scoring scheme.
+  const keys = [
+    "type",
+    "input",
+    "context",
+    "key",
+    "rule",
+    "branch",
+    "pre",
+    "expected",
+    "prohibited",
+    "turns",
+    "source",
+    "supplement",
+    "evidence",
+    "forbid",
+    "ban",
+  ];
+  const item = { check: true };
+  for (const key of keys)
+    item[key] = typeof q[key] === "string" ? q[key].trim() : "";
+  if (q.assertions !== undefined) item.assertions = validateAssertions(q);
+  syncAgentSource(d, item);
+  return item;
+}
+function upload(cases, writerTarget) {
   const input = document.createElement("input"),
     owner = d;
   input.type = "file";
@@ -2374,31 +3343,49 @@ function upload(cases) {
         if (qs.length + d.cases.length > 500) throw Error("合并后超过 500 题");
         d.cases.push(
           ...qs.map((q) =>
-            agent() && (!q.rule || !q.pre || !q.turns)
-              ? { ...q, check: true }
-              : q,
+            agentFlow()
+              ? importedAgentCase(q)
+              : agent() && (!q.rule || !q.pre || !q.turns)
+                ? { ...q, check: true }
+                : q,
           ),
         );
         caseFilter = "";
-        reviseBank();
+        resetEvaluation(skillFlow() ? 1 : 2);
       } else {
         if (!text.trim()) throw Error("材料为空");
         const key =
-          d.kind === 0 && phase() === "result"
-            ? "body"
-            : d.kind < 2
-              ? "idea"
-              : "source";
-        if (d[key] && !confirm("替换当前材料？既有题目保留。")) return;
+          d.kind === 0 && writerTarget
+            ? writerTarget
+            : d.kind === 0 && phase() === "result"
+              ? "body"
+              : d.kind < 2
+                ? "idea"
+                : "source";
+        if (
+          d[key] &&
+          !confirm(
+            d.kind < 2
+              ? key === "body"
+                ? "替换当前提示词正文？"
+                : "替换当前材料？"
+              : "替换当前材料？既有题目保留。",
+          )
+        )
+          return;
         if (key === "body") {
           undo.push(d.body);
           d.audit = false;
           d.ignored = [];
           d.comments = null;
           d.writtenBy = "";
-          preview = false;
         }
         d[key] = text;
+        if (d.kind >= 2) {
+          d.sourceFile = f.name;
+          resetEvaluation(0);
+          ui.evalPane = "bank";
+        }
         d.title ||= f.name.split(".")[0];
       }
       mark();
@@ -2421,7 +3408,8 @@ async function save() {
     else if (prev.body !== d.body)
       (d.versions ??= []).push({ time: prev.time, body: prev.body });
   }
-  const saved = await api("save", d);
+  const { agentKey, folderId, trusted, ...draft } = d;
+  const saved = await api("save", binaryAgent() ? draft : d);
   Object.assign(d, saved);
   dirty = false;
   putSession();
@@ -2438,6 +3426,19 @@ async function start(replay = false, count = 2) {
   } else {
     validateCases(d.cases);
     if (agent()) {
+      if (d.agentFlow || d.mode === "binary") {
+        if (
+          !agentFlow() ||
+          d.step !== 3 ||
+          d.rubricConfirmed !== true ||
+          d.reviewRubric ||
+          d.cases.some((q) => q.check)
+        )
+          throw Error("请先核对并确认二值验收标准");
+        validateAgentRubric(d);
+        if (d.resumeFrom && d.aiJudge && offline())
+          throw Error("续跑前请在设置中重新接入原辅助判定服务");
+      }
       if (d.target === "folder" && (!d.folderId || !d.trusted))
         throw Error("请选择并确认信任本地目录");
       if (d.target === "http" && !d.agentUrl) throw Error("请填写 Agent 地址");
@@ -2485,7 +3486,9 @@ async function start(replay = false, count = 2) {
             ? "发送逐轮消息、对话历史及题目资料，可能执行实际操作。"
             : "仅发送共用指令、用户输入和题目资料。") +
           (aiJudge
-            ? "\n辅助评分将发送题目、标准、原答和轨迹至 " + destination()
+            ? (binaryAgent()
+                ? "\n辅助判定将发送用例、标准、原始回复和工具记录至 "
+                : "\n辅助评分将发送题目、标准、原答和轨迹至 ") + destination()
             : "") +
           "\n确认本次服务和内容范围？",
       )
@@ -2506,18 +3509,45 @@ async function start(replay = false, count = 2) {
               accountCalls * d.cases.length * d.repeat +
               " 次 Codex 调用，使用当前 ChatGPT 账号额度。"
             : "") +
-          (d.resumeFrom ? "跳过已完成项，状态不明的请求会再次发送。" : "") +
+          (d.resumeFrom
+            ? binaryAgent()
+              ? "跳过已完成项，状态不明的请求需逐项确认后才会重发。"
+              : "跳过已完成项，状态不明的请求会再次发送。"
+            : "") +
           "\n预算 " +
           d.budget +
           "。实际费用可能未知，无自动熔断。\n确认在测试环境中启动本批次？",
       )
     )
       return;
+    const confirmedUnknown = [];
+    if (binaryAgent() && d.resumeFrom) {
+      const prior = await api("get", { id: d.resumeFrom });
+      for (const slot of prior.report.unknown || []) {
+        const [, i] = slot.split("-");
+        if (
+          !confirm(
+            slotName(slot, prior.report.names) +
+              "\n" +
+              prior.cases[+i].input +
+              "\n请求已发出但结果未知。重发可能造成重复写入或扣费。请先核实业务状态，确认可以安全重发这一题的全部轮次？",
+          )
+        ) {
+          openWork(prior);
+          draw();
+          scrollTo(0, 0);
+          toast("已取消续跑，未重发任何请求");
+          return;
+        }
+        confirmedUnknown.push(slot);
+      }
+    }
     backTask = "";
     d.title ||= d.goal.slice(0, 20);
     request = {
       approved: true,
       batch: true,
+      ...(binaryAgent() && d.resumeFrom ? { confirmedUnknown } : {}),
       budget: d.budget,
       c: aiJudge ? config : undefined,
       d: {
@@ -2582,8 +3612,9 @@ function setReview(i) {
   ui.review = i;
   const r = d.report.rows[i];
   edit = pending[i] || {
-    score: "",
-    red: !!r.red,
+    ...(binaryAgent()
+      ? { status: lockedRed(r) ? "失败" : "", red: lockedRed(r) }
+      : { score: "", red: !!r.red }),
     reason: "",
     turn: r.turn || 1,
     evidence: "",
@@ -2610,10 +3641,10 @@ document.addEventListener("input", (e) => {
   if (!k) return;
   const v = e.target.type === "checkbox" ? e.target.checked : e.target.value;
   if (k === "search") {
-    const items = [...document.querySelectorAll(".item")];
+    const items = [...dialog.querySelectorAll(".record-row")];
     for (const el of items)
       el.hidden = !el.dataset.name.toLowerCase().includes(v.toLowerCase());
-    $(".empty").hidden = items.some((x) => !x.hidden);
+    $(".no-records").hidden = items.some((x) => !x.hidden);
     return;
   }
   if (k === "filter") {
@@ -2649,15 +3680,17 @@ document.addEventListener("input", (e) => {
     focusKey(k);
     return;
   }
-  if (
-    d.kind === 1 &&
-    d.phase === "ask" &&
-    ["prdChoice", "response"].includes(k)
-  ) {
-    const q = d.prd.questions[d.prdIndex];
-    prd.answer(d.prd, q.id, k === "prdChoice" ? "choice" : "custom", v);
-    refreshAnswer(d, main);
+  if (d.kind === 1 && k === "prdPast") {
+    ui.prdPast = +v;
+    draw();
+    focusKey(k);
+    return;
+  }
+  if (d.kind === 1 && k.startsWith("prdCustom.")) {
+    const q = d.prd.questions[+k.split(".")[1]];
+    prd.answer(d.prd, q.id, "custom", v);
     mark();
+    refreshPrdInput(d, ui, prdTools(), main, k);
     return;
   }
   if (/^models\.\d+\.engine$/.test(k)) {
@@ -2672,27 +3705,46 @@ document.addEventListener("input", (e) => {
   if (obj) keys.shift();
   else obj = d;
   for (const name of keys.slice(0, -1)) obj = obj[name];
-  obj[keys.at(-1)] = v;
+  obj[keys.at(-1)] =
+    k === "gaps" && agentFlow()
+      ? v
+          .split("\n")
+          .map((x) => x.trim())
+          .filter(Boolean)
+      : v;
+  if (agentFlow() && k === "edit.rule") {
+    const clause = d.clauses.find((c) => c.id === v);
+    edit.source = clause ? join(clause.id, clause.original || "PM 补充") : "";
+    edit.branch = clause ? coverage(d, clause).branches[0] : "";
+    $('[data-k="edit.source"]').value = edit.source;
+    $('[data-k="edit.branch"]').value = edit.branch;
+    $("#branchHelp").innerHTML = branchHelp();
+  }
+  if (binaryAgent() && d.report && k === "edit.red" && v) {
+    edit.status = "失败";
+    $('[data-k="edit.status"]').value = edit.status;
+  }
   const branch = e.target.closest("details[data-branch]");
   if (branch) branch.querySelector("summary").textContent = branchTitle(obj);
-  if (
-    d.kind === 1 &&
-    d.phase === "brief" &&
-    (k.startsWith("prd.facts.") || k === "prdVersion")
-  ) {
-    if (k !== "prdVersion") d.prdFactsEdited = true;
-    $(".wrail").innerHTML = prdRail(d, { h, select, hint, pill, list });
-    if (k === "prdVersion") focusKey(k);
+  if (d.kind === 1 && !k.startsWith("temp.")) {
+    if (k.startsWith("prd.facts.")) d.prdFactsEdited = true;
+    if (k === "body" && d.writtenBy === "本地示例") d.writtenBy = "手动编辑";
+    refreshPrdInput(d, ui, prdTools(), main, k);
   }
   if (!/^(temp|edit|models)\./.test(k)) {
-    if (k === "body") {
-      d.audit = false;
-      d.ignored = [];
-      $(".wissues")?.remove();
-    }
-    if (k === "brief.6") {
-      d.answers = {};
-      d.tips = {};
+    if (d.kind >= 2 && !d.report && !d.resumeFrom) {
+      if (
+        /^(source|goal|rules|prompt|material|pre|gaps|globalForbid|clauses|steps)(\.|$)/.test(
+          k,
+        ) &&
+        !(k === "rules" && skillFlow() && evaluationPane() === "rubric")
+      )
+        resetEvaluation(0);
+      else if (
+        /^(cases|scale|globalBan|manualOnly|dimensions|checks)(\.|$)/.test(k) ||
+        k === "rules"
+      )
+        resetEvaluation(skillFlow() ? 2 : 1);
     }
     if (k === "source" && $("#changeBox")) $("#changeBox").innerHTML = impact();
     if (
@@ -2700,6 +3752,8 @@ document.addEventListener("input", (e) => {
       k === "rules" ||
       k === "material" ||
       k === "pre" ||
+      (agentFlow() &&
+        (k === "gaps" || k === "globalForbid" || k.startsWith("clauses."))) ||
       (modelFlow() && (k === "prompt" || k.startsWith("steps.")))
     ) {
       d.origin = "PM 补充";
@@ -2710,23 +3764,40 @@ document.addEventListener("input", (e) => {
   }
   if (k === "repeat") {
     draw();
-    if (d.step === 3) $(".panel+details").open = true;
+    if (d.step === 3 && $(".panel+details")) $(".panel+details").open = true;
     focusKey(k);
   }
 });
 dialog.oncancel = (e) => {
   if (job) e.preventDefault();
 };
+dialog.addEventListener("click", (event) => {
+  if (event.target !== dialog || job || busy) return;
+  const rect = dialog.getBoundingClientRect();
+  if (
+    event.clientX < rect.left ||
+    event.clientX >= rect.right ||
+    event.clientY < rect.top ||
+    event.clientY >= rect.bottom
+  )
+    dialog.close();
+});
 document.addEventListener("keydown", (e) => {
   if (e.isComposing) return;
-  if (e.key === "Escape" && $(".menu") && !$(".menu").hidden) {
-    $(".menu").hidden = true;
-    $("[data-do=exports]").focus();
+  if (
+    (e.metaKey || e.ctrlKey) &&
+    e.key.toLowerCase() === "s" &&
+    page === "work" &&
+    !d.report &&
+    !dialog.open
+  ) {
+    e.preventDefault();
+    main.querySelector('[data-do="save"]')?.click();
+    return;
   }
 });
 document.addEventListener("click", async (e) => {
   const el = e.target.closest("[data-do]");
-  if ($(".menu") && !e.target.closest(".exports")) $(".menu").hidden = true;
   if (!el) return;
   const [a, v] = el.dataset.do.split(":"),
     i = +v;
@@ -2744,13 +3815,16 @@ document.addEventListener("click", async (e) => {
     busy ||
     (e.detail > 1 &&
       [
-        "next",
+        "evUpdate",
         "play",
-        "run",
+        "evStart",
         "save",
-        "deliver",
+        "evDeliver",
         "remove",
-        "accept",
+        "pcAccept",
+        "pcGenerate",
+        "pcReview",
+        "pcTrial",
         "addModel",
         "review",
         "reviewNext",
@@ -2762,10 +3836,7 @@ document.addEventListener("click", async (e) => {
   busy = true;
   const html = el.innerHTML;
   const wait = () => {
-    if (
-      page === "work" &&
-      (d.kind < 2 || modelFlow() || (d.kind === 2 && a === "aiPlan"))
-    )
+    if (page === "work" && (d.kind < 2 || skillFlow() || a === "aiPlan"))
       main.inert = true;
     el.disabled = true;
     el.textContent = "处理中…";
@@ -2773,11 +3844,18 @@ document.addEventListener("click", async (e) => {
   let top = false,
     focus = "";
   try {
-    if (["new", "library", "home", "open"].includes(a)) {
+    if (a === "library") {
+      await refresh();
+      pop("最近工作", records(docs, { h, date }));
+      return;
+    }
+    if (["new", "home", "open"].includes(a)) {
       if (dirty && !confirm("离开前尚有修改未保存。确定放弃这些修改？")) return;
       if (a === "new") openWork({ ...blank(i), taskId: crypto.randomUUID() });
-      else if (a === "open") openWork(await api("get", { id: v }));
-      else {
+      else if (a === "open") {
+        openWork(await api("get", { id: v }));
+        dialog.close();
+      } else {
         await refresh();
         page = a;
         dirty = false;
@@ -2787,9 +3865,36 @@ document.addEventListener("click", async (e) => {
       scrollTo(0, 0);
       return;
     }
+    if (
+      (d.kind === 0 && (await compactPromptAction(a, i, wait, el))) ||
+      (d.kind >= 2 && (await compactAssessmentAction(a, i, wait, el)))
+    ) {
+      draw();
+      return;
+    }
     if (d.kind === 1 && (await prdAction(a, i, wait))) {
       draw();
-      scrollTo(0, 0);
+      if (ui.prdFocus != null) {
+        const target = $(
+          '.prd-choices[data-prd-index="' + ui.prdFocus + '"] summary',
+        );
+        target?.focus({ preventScroll: true });
+        target?.scrollIntoView({ block: "nearest" });
+        delete ui.prdFocus;
+      }
+      if (
+        innerWidth < 800 &&
+        [
+          "prdFacts",
+          "prdPreview",
+          "prdCompare",
+          "generate",
+          "generateLocal",
+          "prdKeep",
+          "prdAccept",
+        ].includes(a)
+      )
+        $(".prd-work .workspace-right")?.scrollIntoView({ block: "start" });
       return;
     }
     switch (a) {
@@ -2816,161 +3921,14 @@ document.addEventListener("click", async (e) => {
         upload(true);
         return;
       case "save":
-      case "deliver":
         wait();
-        if (a === "deliver") d.ready = true;
         await save();
-        toast(a === "deliver" ? "验收材料已保存 · 待执行" : "已保存到工作记录");
-        break;
-      case "preview":
-        preview = !preview;
+        toast("已保存到工作记录");
         break;
       case "copy":
         await navigator.clipboard.writeText(d.body);
         toast("已复制正文");
         return;
-      case "audit":
-        if (!d.body.trim()) throw Error("请先填写正文");
-        wait();
-        d.comments = offline()
-          ? null
-          : (await ai("promptReview", { body: d.body }))?.issues;
-        if (!offline() && !Array.isArray(d.comments))
-          throw Error("模型未返回有效的审查结果，请重试");
-        d.audit = true;
-        break;
-      case "ignore":
-      case "accept": {
-        const x = issues[i];
-        if (!d.audit || !x) throw Error("正文已更新，请重新审查");
-        if (d.comments)
-          d.comments = d.comments.filter(
-            (c) => c.type !== x.type || c.text !== x.text || c.why !== x.why,
-          );
-        if (a === "ignore") {
-          if (!d.comments) (d.ignored ??= []).push(x.type + x.text);
-        } else {
-          undo.push(d.body);
-          d.body =
-            d.body.slice(0, x.start) +
-            x.change +
-            d.body.slice(x.start + x.text.length);
-        }
-        mark();
-        break;
-      }
-      case "undo":
-        d.body = undo.pop();
-        d.audit = false;
-        d.comments = null;
-        mark();
-        break;
-      case "writeStart":
-        d.phase = "start";
-        top = true;
-        break;
-      case "resumeWrite":
-        if (d.sourceIdea !== d.idea)
-          throw Error("原始输入已改变，请重新开始访谈");
-        d.phase = d.brief ? "brief" : "ask";
-        top = true;
-        break;
-      case "showBody":
-        d.phase = "result";
-        preview = d.kind === 1;
-        top = true;
-        break;
-      case "backWrite": {
-        const last = d.turns.pop();
-        d.question = last.card;
-        d.facts = last.facts;
-        d.response = last.answer === workshop.skip ? "" : last.answer;
-        mark();
-        focus = "response";
-        break;
-      }
-      case "intake":
-      case "replyWrite":
-      case "suggestAnswer":
-      case "skipWrite":
-      case "finishWrite": {
-        if (!d.idea.trim()) throw Error("请先说说想做什么，或导入一份材料");
-        const start = a === "intake";
-        if (!start && d.sourceIdea !== d.idea)
-          throw Error("原始输入已改变，请重新开始访谈");
-        if (
-          start &&
-          (d.question || d.brief) &&
-          !confirm("重新访谈将替换上一轮问答和确认稿。现有正文会保留，继续吗？")
-        )
-          return;
-        const turns = start ? [] : [...d.turns];
-        const answer =
-          a === "skipWrite"
-            ? workshop.skip
-            : a === "suggestAnswer"
-              ? d.question.suggestions[i]
-              : d.response?.trim();
-        if (!start) {
-          if (!answer && a !== "finishWrite")
-            throw Error("请先输入回答，或选择跳过");
-          if (answer)
-            turns.push({
-              question: d.question.text,
-              focus: d.question.focus,
-              card: d.question,
-              facts: d.facts,
-              answer,
-            });
-        }
-        wait();
-        const next = await workshop.interview(
-          { ...d, turns },
-          a === "finishWrite",
-          offline() ? null : ai,
-        );
-        if (start) {
-          d.resolutions = [];
-          d.answers = {};
-          d.tips = {};
-        }
-        Object.assign(d, {
-          turns,
-          question: next.question,
-          brief: next.brief,
-          facts: next.facts,
-          response: "",
-          phase: next.question ? "ask" : "brief",
-          sourceIdea: d.idea,
-        });
-        if (next.name) d.title = next.name;
-        mark();
-        top = true;
-        if (d.question) focus = "response";
-        break;
-      }
-      case "generate": {
-        if (d.sourceIdea !== d.idea)
-          throw Error("原始输入已改变，请重新开始访谈");
-        if (!d.brief || !d.title.trim()) throw Error("请先确认草稿和名称");
-        if (
-          d.body &&
-          !confirm("用确认稿更新正文？当前正文可撤销，历史版本保留。")
-        )
-          return;
-        wait();
-        const next = await workshop.generate(d, offline() ? null : ai);
-        if (d.body) undo.push(d.body);
-        d.body = next;
-        d.phase = "result";
-        d.writtenBy = offline() ? "本地规则 · 未调用 AI" : config.model;
-        d.ignored = [];
-        d.audit = false;
-        preview = !!d.kind;
-        mark();
-        top = true;
-        break;
-      }
       case "history":
         pop(
           "历史版本",
@@ -2988,7 +3946,6 @@ document.addEventListener("click", async (e) => {
           const { body, prdDocument, writtenBy } = d.versions[i];
           archivePrd(d);
           Object.assign(d, { body, prdDocument, writtenBy });
-          preview = true;
         } else {
           undo.push(d.body);
           d.body = d.versions[i].body;
@@ -2998,22 +3955,6 @@ document.addEventListener("click", async (e) => {
         dialog.close();
         mark();
         break;
-      case "trial":
-        pop(
-          "试用当前提示词",
-          F("模拟用户消息", "query", 3) +
-            B("发送", "send", "primary") +
-            '<div id="answer" class="pre"></div>',
-        );
-        return;
-      case "send": {
-        wait();
-        const answer = offline()
-          ? "本地预览 · 未调用模型\n系统指令\n" + d.body + "\n用户\n" + d.query
-          : await ai("trial", { body: d.body, query: d.query });
-        if ($("#answer")) $("#answer").textContent = answer;
-        return;
-      }
       case "addModel":
         if (d.modelIds.length < 6) d.modelIds.push("");
         mark();
@@ -3024,15 +3965,43 @@ document.addEventListener("click", async (e) => {
         models.push({ engine: account() ? "codex" : "openai" });
         mark();
         break;
-      case "plan":
-        if (changed()) throw Error("请先选择如何处理材料变更");
-        extractPlan();
-        mark();
-        break;
       case "aiPlan": {
-        if (changed() && agent()) throw Error("请先处理材料变更");
+        if (changed() && agent() && !agentFlow())
+          throw Error("请先处理材料变更");
         if (!d.source.trim()) throw Error("请先输入材料");
         wait();
+        if (agent() && offerFlow()) {
+          const flow = await ai("agentFlow", { kind: 3, source: d.source });
+          if (agentFlow()) {
+            if (
+              !confirm(
+                "新流程建议\n" +
+                  flow.clauses
+                    .map((c) => join(c.id, c.action, c.permission, c.branch))
+                    .join("\n") +
+                  "\n将替换已有条款、待确认事项、目标和规则。保留现有题集和标准，需重新核对。确认更新？",
+              )
+            )
+              return;
+          } else {
+            for (const key of ["goal", "rules"])
+              if (d[key]?.trim()) flow[key] = d[key];
+            Object.assign(d, {
+              agentFlow: true,
+              mode: "binary",
+              scale: [],
+              dimensions: [],
+              checks: [],
+              issues: [],
+            });
+          }
+          Object.assign(d, flow, { baseline: d.source, origin: "AI 建议" });
+          d.cases.forEach((q) => (q.check = true));
+          ui.evalPane = "flow";
+          resetEvaluation(0);
+          mark();
+          break;
+        }
         if (d.kind === 2) {
           const flow = await ai("modelFlow", { kind: 2, source: d.source });
           if (
@@ -3051,7 +4020,8 @@ document.addEventListener("click", async (e) => {
           }
           Object.assign(d, flow, { baseline: d.source, origin: "AI 建议" });
           d.cases.forEach((q) => (q.check = true));
-          reviseBank();
+          ui.evalPane = "flow";
+          resetEvaluation(0);
           mark();
           break;
         }
@@ -3076,6 +4046,8 @@ document.addEventListener("click", async (e) => {
           origin: "AI 建议",
         });
         d.prompt ||= x.prompt;
+        ui.evalPane = "flow";
+        resetEvaluation(0);
         d.cases.forEach((q) => (q.check = true));
         mark();
         break;
@@ -3092,10 +4064,15 @@ document.addEventListener("click", async (e) => {
         }
         mark();
         break;
+      case "locateClause":
       case "locateStep":
       case "locate": {
         const s =
-            a === "locateStep" ? d.steps[i].source : fragments(d.baseline)[i],
+            a === "locateClause"
+              ? d.clauses[i].original
+              : a === "locateStep"
+                ? d.steps[i].source
+                : fragments(d.baseline)[i],
           start = d.source.indexOf(s);
         if (!s || start < 0) throw Error("材料中未找到对应原句，请重新核对");
         const t = focusKey("source");
@@ -3135,6 +4112,7 @@ document.addEventListener("click", async (e) => {
       case "removeStep": {
         if (!confirm("移除这个业务分支？关联题目会保留，需重新关联。")) return;
         const [step] = d.steps.splice(i, 1);
+        resetEvaluation(0);
         for (const q of d.cases) if (q.rule === step.id) q.rule = "";
         mark();
         break;
@@ -3142,7 +4120,19 @@ document.addEventListener("click", async (e) => {
       case "addClause": {
         const id =
           "R" + (1 + Math.max(0, ...d.clauses.map((c) => +c.id.slice(1) || 0)));
-        d.clauses.push(extract("", id));
+        d.clauses.push(
+          agentFlow()
+            ? {
+                id,
+                original: "",
+                action: "",
+                permission: "未确认",
+                tool: "",
+                condition: "",
+                branch: "",
+              }
+            : extract("", id),
+        );
         mark();
         focus = "clauses." + (d.clauses.length - 1) + ".action";
         break;
@@ -3154,6 +4144,7 @@ document.addEventListener("click", async (e) => {
         if (a === "deleteClause") {
           if (!confirm("移除此条款？原用例将保留并标记待核对。")) return;
           const [removed] = d.clauses.splice(i, 1);
+          resetEvaluation(0);
           d.cases
             .filter((q) => q.rule === removed.id)
             .forEach((q) => {
@@ -3165,92 +4156,31 @@ document.addEventListener("click", async (e) => {
         mark();
         break;
       }
-      case "step":
-      case "back":
-        d.step = a === "back" ? d.step - 1 : i;
-        if (modelFlow() && d.step < 3) d.rubricConfirmed = false;
-        top = true;
-        break;
-      case "next":
-        if (modelFlow()) {
-          if (!advanceModel()) return;
-          top = true;
-          break;
-        }
-        if (!d.step) {
-          if (changed()) throw Error("请先处理材料变更");
-          if (!d.baseline) extractPlan();
-          if (!d.goal.trim()) throw Error("请填写本轮目标");
-        }
-        if (d.step === 1) {
-          d.scale = validateScale(d.scale);
-          if (
-            !agent() &&
-            d.dimensions.some((dim) =>
-              [dim.name, dim.meaning, dim.good, dim.bad].some((s) => !s.trim()),
-            )
-          )
-            throw Error("请补全每个维度的名称、评分说明和正反例");
-          if (
-            agent() &&
-            (!d.clauses.length ||
-              d.clauses.some((c) => !c.action.trim() || !c.branch.trim()))
-          )
-            throw Error("请补全业务动作和分支");
-          const fingerprint = JSON.stringify([
-            d.goal,
-            d.rules,
-            d.clauses,
-            d.globalBan,
-            d.globalForbid,
-            d.dimensions,
-            d.scale,
-          ]);
-          if (!d.cases.length) d.cases = validateCases(initialCases(d));
-          else if (fingerprint !== d.confirmed)
-            d.cases.forEach((q) => (q.check = true));
-          d.confirmed = fingerprint;
-        }
-        if (d.step === 2) {
-          validateCases(d.cases);
-          if (
-            agent() &&
-            d.cases.some(
-              (q) =>
-                !d.clauses.some((c) => c.id === q.rule) ||
-                [
-                  "branch",
-                  "pre",
-                  "expected",
-                  "prohibited",
-                  "evidence",
-                  "verdict",
-                  "turns",
-                ].some((k) => !q[k]?.trim()),
-            )
-          )
-            throw Error("请先补齐题目的关联条款、分支、前置状态和验收条件");
-          if (
-            d.cases.some((q) => q.check) &&
-            !confirm("有需要核对的题目。确认保留当前版本并继续？")
-          )
-            return;
-        }
-        d.step++;
-        top = true;
-        mark();
-        break;
       case "clause":
         ui.clause = ui.clause === i ? -1 : i;
         break;
       case "supplement": {
         const c = d.clauses[i],
-          { branches, missing } = coverage(d, c);
-        caseEdit(-1, agentCase(d, c, missing[0] || branches[0]));
+          { branches, missing } = coverage(
+            agentFlow() ? agentCoverage() : d,
+            c,
+          );
+        const branch = missing[0] || branches[0];
+        caseEdit(
+          -1,
+          agentFlow()
+            ? {
+                rule: c.id,
+                branch,
+                source: join(c.id, c.original || "PM 补充"),
+                pre: d.pre,
+              }
+            : agentCase(d, c, branch),
+        );
         return;
       }
       case "edit":
-        if (d.step === 3) {
+        if (d.step === 3 || d.report) {
           const q = d.cases[i];
           pop(
             qid(i) + " · 验收用例",
@@ -3266,7 +4196,15 @@ document.addEventListener("click", async (e) => {
                 q.turns,
               ],
               (t) => hint(t),
-            ),
+            ) +
+              (binaryAgent() && q.assertions
+                ? more(
+                    "逐轮断言",
+                    "<pre>" +
+                      h(JSON.stringify(q.assertions, null, 2)) +
+                      "</pre>",
+                  )
+                : ""),
           );
           return;
         }
@@ -3281,16 +4219,25 @@ document.addEventListener("click", async (e) => {
             !edit.expected.trim())
         )
           throw Error("请关联业务分支并填写预期行为");
+        if (agentFlow()) {
+          edit.branch = edit.branch?.trim();
+          edit.assertions = readAssertions();
+          const { invalid } = agentBankStatus({ ...d, cases: [edit] });
+          if (invalid.length) throw Error(invalid[0].reason);
+          syncAgentSource(d, edit);
+        }
         if (agent() && (!edit.rule || !edit.branch))
           throw Error("请关联条款并填写分支");
         if (
           agent() &&
+          !agentFlow() &&
           edit.input.trim().split("\n").length >
             (edit.turns || "").trim().split("\n").length
         )
           throw Error("请补全每一轮的动作与取证要求");
         if (
           agent() &&
+          !agentFlow() &&
           (!d.clauses.some((c) => c.id === edit.rule) ||
             [
               "pre",
@@ -3310,13 +4257,14 @@ document.addEventListener("click", async (e) => {
         });
         dialog.close();
         caseFilter = "";
-        reviseBank();
+        resetEvaluation(skillFlow() ? 1 : 2);
         mark();
         break;
       }
       case "remove":
+        if (agentFlow()) removeAgentReferences(d, i);
         d.cases.splice(i, 1);
-        reviseBank();
+        resetEvaluation(skillFlow() ? 1 : 2);
         dialog.close();
         mark();
         break;
@@ -3333,20 +4281,45 @@ document.addEventListener("click", async (e) => {
         if (!added.length)
           throw Error("已有全部基础题。可按条款补题、手动新增或导入。");
         d.cases = validateCases([...d.cases, ...added]);
+        resetEvaluation(2);
         mark();
         break;
       }
       case "boundaryCases":
       case "aiBuild":
         wait();
-        if (modelFlow()) {
-          await buildModelBank(el, a === "boundaryCases");
+        if (skillFlow()) {
+          await buildSkillBank(el, a === "boundaryCases");
           return;
         }
         await buildAI();
         break;
+      case "manualRubric":
+        d.dimensions = agentDimensions.map((name) => ({
+          name,
+          pass: "",
+          fail: "",
+          evidence: "",
+        }));
+        syncAgentChecks();
+        mark();
+        focus = "dimensions.0.pass";
+        break;
       case "rubric": {
         wait();
+        if (agentFlow()) {
+          const r = await generateAgentStandards(el);
+          ui.rubric = r;
+          pop(
+            "核对标准建议",
+            section("通过 / 不通过", "采纳后会替换现有标准，关闭则保留原稿。") +
+              agentCriteria(r) +
+              '<div class="line">' +
+              B("采纳并编辑", "adoptRubric", "primary") +
+              "</div>",
+          );
+          return;
+        }
         const r = await ai("modelRubric", rubricInput(d, v));
         ui.rubric = r;
         pop(
@@ -3398,12 +4371,6 @@ document.addEventListener("click", async (e) => {
         Object.assign(d, await api("folder"));
         d.trusted = false;
         break;
-      case "run":
-        if (modelFlow() && (d.mode !== "five" || !d.rubricConfirmed))
-          throw Error("请先确认可执行的五档标准");
-        wait();
-        await start();
-        return;
       case "replay":
         pop(
           "独立示例回放",
@@ -3432,6 +4399,11 @@ document.addEventListener("click", async (e) => {
         break;
       case "rerun": {
         const { report, id, taskId, ...snapshot } = d;
+        if (report.resumedBy) {
+          openWork(await api("get", { id: report.resumedBy }));
+          top = true;
+          break;
+        }
         openWork({
           ...snapshot,
           taskId: crypto.randomUUID(),
@@ -3447,15 +4419,11 @@ document.addEventListener("click", async (e) => {
       case "summary":
         pop("报告摘要与标准", summaryDetail());
         return;
-      case "exports":
-        $(".menu").hidden = !$(".menu").hidden;
-        return;
       case "dataset":
       case "evidence":
       case "export":
         if (d.kind === 1) {
-          if (!d.body?.trim() || d.phase !== "result")
-            throw Error("请先确认正文");
+          if (!d.body?.trim()) throw Error("请先确认正文");
           const warnings = deliveryIssues(d);
           if (clean(d.body) !== d.body)
             warnings.push("下载文件会对疑似密钥的文本脱敏。");
@@ -3471,7 +4439,6 @@ document.addEventListener("click", async (e) => {
             clean(d.title || types[d.kind]).slice(0, 48) + ".md",
           );
         else exportWork(a);
-        if ($(".menu")) $(".menu").hidden = true;
         return;
       case "directory":
         pop(
@@ -3503,19 +4470,28 @@ document.addEventListener("click", async (e) => {
         );
         setReview(d.report.rows.indexOf(r));
         edit.turn = i;
-        focus = "edit.score";
+        focus = binaryAgent() ? "edit.status" : "edit.score";
         break;
       }
       case "reviewOpen":
         setReview(i);
-        focus = "edit.score";
+        focus = binaryAgent() ? "edit.status" : "edit.score";
         break;
       case "reviewClose":
         ui.review = -1;
         break;
       case "review":
       case "reviewNext": {
-        if (!edit.score || !edit.reason.trim())
+        if (binaryAgent()) {
+          if (
+            !["通过", "失败"].includes(edit.status) ||
+            !edit.reason.trim() ||
+            !edit.evidence.trim()
+          )
+            throw Error("请选择判定并填写复核理由和补充证据");
+          if (edit.red && edit.status !== "失败")
+            throw Error("已证实的红线只能判为不通过");
+        } else if (!edit.score || !edit.reason.trim())
           throw Error("请选择分数并填写复核理由");
         const next = slots(),
           j = next.findIndex(current),
@@ -3527,8 +4503,15 @@ document.addEventListener("click", async (e) => {
           ...(await api("review", {
             id: d.id,
             index: idx,
-            ...edit,
-            score: +edit.score,
+            ...(binaryAgent()
+              ? {
+                  status: edit.status,
+                  red: edit.red,
+                  reason: edit.reason.trim(),
+                  evidence: edit.evidence.trim(),
+                  turn: +edit.turn,
+                }
+              : { ...edit, score: +edit.score }),
           })),
           backId,
           taskId: d.id,
@@ -3547,7 +4530,7 @@ document.addEventListener("click", async (e) => {
     if (top) scrollTo(0, 0);
     if (focus) focusKey(focus)?.scrollIntoView({ block: "nearest" });
     if (a === "reviewOpen" || a === "turnReview")
-      $("#review").scrollIntoView({ block: "nearest" });
+      $("#review")?.scrollIntoView({ block: "nearest" });
     if (
       !focus &&
       !top &&
@@ -3564,10 +4547,22 @@ document.addEventListener("click", async (e) => {
         $(".reading")?.scrollIntoView({ block: "start" });
     }
   } catch (err) {
-    if (a === "next" && modelFlow()) {
+    if (
+      skillFlow() &&
+      [
+        "evCheck",
+        "evStart",
+        "evRubric",
+        "evDeliver",
+        "evUpdate",
+        "evExport",
+      ].includes(a)
+    ) {
       const field = [
         ...main.querySelectorAll("details[data-branch] [data-k]"),
       ].find((el) => {
+        if (agentFlow() && /\.(original|tool)$/.test(el.dataset.k))
+          return false;
         if (!el.value.trim()) return true;
         const [, i, key] = el.dataset.k.split(".");
         if (key === "example")
