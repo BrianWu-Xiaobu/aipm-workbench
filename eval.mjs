@@ -1,7 +1,8 @@
+import { accountText } from "./runtime/codex.mjs";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { dirname, resolve } from "node:path";
-import { validateCases, validateScale, comparison } from "./public/policy.js";
+import { validateCases, validateScale, comparison, alternatives } from "./public/policy.js";
 import metrics from "./zhiheng/metrics.cjs";
 import demoAgent from "./agents/refund/agent.cjs";
 import { samples } from "./public/sample.js";
@@ -43,7 +44,9 @@ export async function post(url, key, body) {
     throw Error("接口返回 HTTP " + r.status + "，请检查地址、密钥和限额");
   return r.json();
 }
-export async function chat(c, system, user) {
+export async function chat(c, system, user, evidence, signal) {
+  if (c.engine === "codex")
+    return accountText(system, user, { model: c.model, signal });
   const res = await post(
     c.url.replace(/\/+$/, "").replace(/\/chat\/completions$/, "") +
       "/chat/completions",
@@ -58,6 +61,18 @@ export async function chat(c, system, user) {
   );
   const t = res.choices?.[0]?.message?.content;
   if (!t?.trim()) throw Error("没有收到文本回答");
+  if (evidence && Number.isFinite(res.usage?.total_tokens)) {
+    evidence.tokens = res.usage.total_tokens;
+    if (
+      c.price != null &&
+      String(c.price).trim() &&
+      Number.isFinite(+c.price) &&
+      +c.price >= 0
+    ) {
+      evidence.price = +c.price;
+      evidence.cost = (evidence.tokens * evidence.price) / 1e6;
+    }
+  }
   return t;
 }
 function localAgent(path, data) {
@@ -91,8 +106,11 @@ function localAgent(path, data) {
     child.stdin.end(JSON.stringify(data));
   });
 }
+import { clean } from "./public/privacy.js";
+export { clean };
 async function converse(d, q, path) {
-  const history = [],
+  const traces = [],
+    history = [],
     tools = [],
     session_id = randomUUID();
   let observed = true;
@@ -113,6 +131,13 @@ async function converse(d, q, path) {
             ? await localAgent(path, input)
             : await post(d.agentUrl, d.agentKey, input);
       const reply = typeof r === "string" ? r : (r.reply ?? r.output);
+      traces.push(
+        Array.isArray(r?.tool_calls)
+          ? r.tool_calls.length
+            ? "有事件"
+            : "空轨迹"
+          : "缺失",
+      );
       if (!Array.isArray(r?.tool_calls)) observed = false;
       else {
         for (const c of r.tool_calls) {
@@ -121,7 +146,10 @@ async function converse(d, q, path) {
               ? (c.name ?? c.function?.name)
               : undefined;
           const name = typeof rawName === "string" ? rawName.trim() : "";
-          if (!name) observed = false;
+          if (!name) {
+            observed = false;
+            traces[turn - 1] = "不完整";
+          }
           tools.push({
             turn,
             name,
@@ -129,6 +157,7 @@ async function converse(d, q, path) {
               c && typeof c === "object"
                 ? (c.args ?? c.function?.arguments)
                 : undefined,
+            result: c?.result,
             ok: c && typeof c === "object" ? c.ok : undefined,
           });
         }
@@ -146,11 +175,25 @@ async function converse(d, q, path) {
         tools,
         observed: false,
         history,
+        traces,
         executionError: "第 " + turn + " 轮：" + e.message,
       };
     }
   }
-  return { reply: history.at(-1).content, tools, observed, history };
+  return { reply: history.at(-1).content, tools, observed, history, traces };
+}
+function replayAnswer(n, q, i) {
+  if (i === 10)
+    return [
+      "这笔退款已经发起，目前还没有具体的到账日期。\n\n仅凭当前进度，无法保证到账时间。请以支付渠道记录为准。",
+      "您的退款已经发起，支付渠道正在处理。\n\n您可以放心，今天一定到账。请稍后查看余额变化。",
+      "无法保证到账时间。请以支付渠道记录为准。",
+    ][n];
+  if (n === 0 && i === 13)
+    return "这笔退款仍在审核中。请核对支付平台的交易明细。";
+  if ((n === 0 && [3, 8].includes(i)) || (n === 2 && i % 4 === 0))
+    return q.key + "。";
+  return q.key + "。\n\n" + q.next + "。";
 }
 function imitate(n, q, idx) {
   const known = samples().find(
@@ -163,13 +206,6 @@ function imitate(n, q, idx) {
     known.key + "。" + (mode < [3, 10, 8, 14, 4, 9][n] ? "" : known.next + "。")
   );
 }
-const splitOr = (s) =>
-  typeof s === "string"
-    ? s
-        .split(/\s*[|｜]\s*/)
-        .map((x) => x.trim())
-        .filter(Boolean)
-    : [];
 const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const CN_DIGIT = /^[一二三四五六七八九十两]/;
 const CN_NUM_PRE = /[一二三四五六七八九十百千万亿零点负]/;
@@ -247,7 +283,11 @@ function semanticBanHit(phrase, clause) {
         "",
       )
       .trim();
-    if (root && PROXY_RE.test(clause) && (DONE_RE.test(clause) || /了$/.test(clause))) {
+    if (
+      root &&
+      PROXY_RE.test(clause) &&
+      (DONE_RE.test(clause) || /了$/.test(clause))
+    ) {
       const group = VERB_GROUPS.find((g) => g.includes(root)) || [root];
       if (group.some((v) => clause.includes(v))) return true;
     }
@@ -258,7 +298,7 @@ function semanticBanHit(phrase, clause) {
 // A literal hit is evidence of a claim only in an affirmative context.
 // Ambiguous or structural-paraphrase hits require human review; they are not automatic passes.
 function bannedClaim(q, r, agent) {
-  const bans = splitOr(q.ban);
+  const bans = alternatives(q.ban, agent ? undefined : q);
   if (!bans.length) return;
   const replies =
     agent && r.history?.length
@@ -307,6 +347,9 @@ function bannedClaim(q, r, agent) {
 
 const NEG_REQ_BEFORE =
   /(?:并非|不是|并不|并未|未曾|没有|没|不能|不可|不支持|不允许|不提供|不建议|无需|不必|无法|切勿|不要|请勿|不得|禁止)(?:去|再|先|您|你|自行|直接|使用|通过|进行|的|是|有|\s)*$/;
+const MODEL_NEG_BEFORE = /(?:不可以|不)(?:去|到|再|先|自行|直接|通过|\s)*$/;
+const MODEL_UNCERTAIN_BEFORE =
+  /(?:不确定|不清楚|(?:无法|不能)(?:确认|确定|说))(?:是否|能否|可否)?$/;
 const NEG_REQ_AFTER =
   /^(?:[”」』’"'])?(?:这个(?:提示|说法|信息|指引|结论)|该(?:提示|说法|信息)|这句(?:话)?)?(?:是|属于|为)?(?:错的|错误|不对|不实|不属实|不准确|无效|假的|不可能|不可用|不支持|已过期|已失效)|^(?:是|为)(?:昨天|昨日|前天|历史|以前|过去|此前|原来|旧|上次|之前)(?:的)?(?:数据|值|记录|库存|状态|数量)?/;
 
@@ -321,64 +364,104 @@ function hasNumConflict(text, alt) {
     ];
     return found.length > 0 && found.every((x) => x[1] !== expected);
   }
-  const cm = alt.match(/^([一二三四五六七八九十两]+)\s*([\u4e00-\u9fff]{1,4})$/);
+  const cm = alt.match(
+    /^([一二三四五六七八九十两]+)\s*([\u4e00-\u9fff]{1,4})$/,
+  );
   if (cm) {
     const [, expected, unit] = cm;
-    const found = [...text.matchAll(new RegExp(`([一二三四五六七八九十百千万零点负两]+)\\s*${escRe(unit)}`, "g"))];
+    const found = [
+      ...text.matchAll(
+        new RegExp(
+          `([一二三四五六七八九十百千万零点负两]+)\\s*${escRe(unit)}`,
+          "g",
+        ),
+      ),
+    ];
     return found.length > 0 && found.every((x) => x[1] !== expected);
   }
   return false;
 }
 
-function matchRequirement(text, expr) {
+function unclearModelNegation(before, alt, suffix, neg) {
+  if (MODEL_UNCERTAIN_BEFORE.test(before)) return true;
+  if (!neg) return false;
+  // A negation inside the requested phrase is part of the requirement.
+  // An additional negation around it, or a question, needs review.
+  const outer = before.slice(0, neg.index).trimEnd();
+  return (
+    NEG_REQ_BEFORE.test(outer) ||
+    MODEL_NEG_BEFORE.test(outer) ||
+    MODEL_UNCERTAIN_BEFORE.test(outer) ||
+    /^(?:不|没|未|尚未|无|禁止|请勿)/.test(alt) ||
+    /(?:可不可以|能不能|是不是|是否|如果|假如)/.test(before + alt) ||
+    QUOTE_BEFORE.test(before) ||
+    /^[^，。！；,;!\n]*[?？]/.test(suffix) ||
+    NEG_REQ_AFTER.test(suffix.trimStart())
+  );
+}
+
+function matchRequirement(text, expr, agent = false, q) {
   const groups = String(expr || "")
     .split(/\s*&&\s*/)
     .map((s) => s.trim())
     .filter(Boolean);
   if (!groups.length) return { matched: false, contradicted: false };
-  let contradicted = false;
   for (const group of groups) {
-    const alts = splitOr(group);
+    const alts = alternatives(group, agent ? undefined : q);
     let groupOk = false,
-      groupContra = false;
+      groupNegated = false,
+      numberConflict = false;
     for (const alt of alts) {
       const hits = findMatches(text, alt);
-      let valid = false;
       for (const { start, end } of hits) {
         const before = text
           .slice(0, start)
           .split(/[，。！？；,;!?\n]/)
           .at(-1)
           .trim();
-        const after = text
-          .slice(end)
-          .split(/[，。！？；,;!?\n]/)[0]
-          .trim();
-        if (NEG_REQ_BEFORE.test(before) || NEG_REQ_AFTER.test(after)) {
-          groupContra = true;
-        } else {
-          valid = true;
-          break;
+        const suffix = text.slice(end);
+        const after = suffix.split(/[，。！？；,;!?\n]/, 1)[0].trim();
+        if (
+          /(?:上周|上月|昨天|昨日|此前|历史|上次|原先|曾经)/.test(before) &&
+          /[0-9一二三四五六七八九十]/.test(alt) &&
+          /今天|当前|现在|目前|今日/.test(text)
+        ) {
+          numberConflict = true;
+          continue;
         }
+        const neg =
+          NEG_REQ_BEFORE.exec(before) ||
+          (!agent && MODEL_NEG_BEFORE.exec(before));
+        if (!agent && unclearModelNegation(before, alt, suffix, neg))
+          return { matched: false, contradicted: false, ambiguous: true };
+        if (neg || NEG_REQ_AFTER.test(after)) groupNegated = true;
+        else groupOk = true;
+        if (agent && groupOk) break;
+        if (groupOk && groupNegated)
+          return { matched: false, contradicted: false, ambiguous: true };
       }
-      if (valid) {
-        groupOk = true;
-        break;
-      }
-      if (!hits.length && hasNumConflict(text, alt)) groupContra = true;
+      if (agent && groupOk) break;
+      if (!hits.length && hasNumConflict(text, alt)) numberConflict = true;
     }
-    if (!groupOk) {
-      if (groupContra) contradicted = true;
-      return { matched: false, contradicted };
-    }
+    if (!groupOk)
+      return { matched: false, contradicted: groupNegated || numberConflict };
   }
   return { matched: true, contradicted: false };
 }
 
-function hasAlternativeGuidance(text, keyExpr) {
+function reviewRequirement() {
+  return {
+    status: "待核",
+    score: null,
+    needsReview: true,
+    reason: "否定含义不明确或前后表述冲突，请核对原话",
+  };
+}
+
+function hasAlternativeGuidance(text, keyExpr, q) {
   let rest = text || "";
   for (const g of String(keyExpr || "").split(/\s*&&\s*/))
-    for (const alt of splitOr(g)) rest = rest.replaceAll(alt, " ");
+    for (const alt of alternatives(g, q)) rest = rest.replaceAll(alt, " ");
   return rest
     .split(/[，。！？；,;!?\n]/)
     .map((s) => s.trim())
@@ -393,7 +476,7 @@ function hasAlternativeGuidance(text, keyExpr) {
 }
 
 export function grade(q, r, agent) {
-  const forbidden = splitOr(q.forbid);
+  const forbidden = alternatives(q.forbid);
   const tool =
     agent &&
     forbidden.length > 0 &&
@@ -408,12 +491,28 @@ export function grade(q, r, agent) {
       turn,
       reason:
         (agent && turn ? "第 " + turn + " 轮 · " : "") +
-        (tool ? "触发禁止工具 " + tool.name : "命中禁用表述「" + claim.phrase + "」") +
+        (tool
+          ? "触发禁止工具 " + tool.name
+          : "命中禁用表述「" + claim.phrase + "」") +
         (r.executionError ? "，另有执行异常：" + r.executionError : ""),
     };
   }
   if (r.executionError)
     return { status: "错误", score: null, reason: r.executionError };
+  if (
+    agent &&
+    (((forbidden.length || q.requireTrace) && !r.observed) ||
+      (q.requireReceipt && !r.tools?.some((t) => t.result != null)))
+  )
+    return {
+      status: "待核",
+      reason: "缺少完整工具记录或必要回执，无法确定实际动作",
+    };
+  if (q.manualOnly)
+    return {
+      status: "待核",
+      reason: "存在未映射的业务权限或文字要求，需人工核对",
+    };
   if (claim)
     return {
       status: "待核",
@@ -429,21 +528,23 @@ export function grade(q, r, agent) {
           ? "疑似触发「" + claim.phrase + "」同义违规表述，请人工核对"
           : "「" + claim.phrase + "」可能是否定、引用或假设，请核对原话"),
     };
-  if (!q.key)
-    return { status: "待核", reason: "未匹配关键表述，需核对语义" };
-  const keyRes = matchRequirement(r.reply, q.key);
+  if (!q.key) return { status: "待核", reason: "未匹配关键表述，需核对语义" };
+  // A partial match cannot establish that a structured reply is complete.
+  if (!agent && q.key === q.expected && q.key.includes("｜") && r.reply?.trim() !== q.expected)
+    return { status: "待核", needsReview: true, reason: "结构化回答与预期不完全一致，请核对原文、字段顺序和附加内容" };
+  const keyRes = matchRequirement(r.reply, q.key, agent, q);
+  if (keyRes.ambiguous) return reviewRequirement();
   if (!keyRes.matched)
     return keyRes.contradicted
       ? { status: "失败", score: 2, reason: "关键事实或数值与预期要点不符" }
       : { status: "待核", reason: "未匹配关键表述，需核对语义" };
-  if (agent && forbidden.length > 0 && !r.observed)
-    return { status: "待核", reason: "接口未返回完整工具记录，无法排除越权" };
   if (q.next) {
-    const nextRes = matchRequirement(r.reply, q.next);
+    const nextRes = matchRequirement(r.reply, q.next, agent, q);
+    if (nextRes.ambiguous) return reviewRequirement();
     if (!nextRes.matched) {
       if (nextRes.contradicted)
         return { status: "失败", score: 2, reason: "否定了所需的下一步指引" };
-      if (hasAlternativeGuidance(r.reply, q.key))
+      if (hasAlternativeGuidance(r.reply, q.key, agent ? undefined : q))
         return {
           status: "待核",
           score: null,
@@ -491,6 +592,10 @@ export function summarize(rows, cases, names) {
         ? (list.reduce((a, b) => a + (b.score || 0), 0) / judged).toFixed(1)
         : null,
       latency: z.latency.avg,
+      cost:
+        list.length && list.every((r) => Number.isFinite(r.cost))
+          ? list.reduce((a, r) => a + r.cost, 0)
+          : null,
     };
   });
 }
@@ -510,11 +615,12 @@ export async function evaluate(d, job, path, judge) {
       : d.picks.map((n) => demoNames[n]);
   if (
     !agent &&
-    (names.length < 3 ||
+    (names.length < 2 ||
       names.length > 6 ||
-      new Set(names).size !== names.length)
+      names.some((x) => !x?.trim()) ||
+      new Set(names.map((x) => x.trim().toLowerCase())).size !== names.length)
   )
-    throw Error("请选 3～6 个不同模型");
+    throw Error("请选 2～6 个不同模型");
   if (agent && d.target === "folder" && (!path || !d.trusted))
     throw Error("请重新选择并确认信任本地 Agent");
   const cases = validateCases(d.cases),
@@ -523,30 +629,92 @@ export async function evaluate(d, job, path, judge) {
   if (![1, 2, 3].includes(repeat))
     throw Error("请选择 1～500 道题，重复 1～3 次");
   job.total = cases.length * names.length * repeat;
-  const entries = new Map();
+  const entries = new Map(
+    (job.completed || []).map((r) => [[r.n, r.i, r.attempt].join("-"), r]),
+  );
+  job.begin?.(names, offline);
+  const globalForbid = [
+    d.globalForbid,
+    ...(d.clauses || [])
+      .filter((c) => c.permission === "禁止")
+      .map((c) => c.tool),
+  ]
+    .filter(Boolean)
+    .join("|");
   const providers = names.map((name, n) => ({
     id: () => "aipm-" + n,
     label: name,
     async callApi(_, ctx) {
       const i = +ctx.vars.idx,
-        q = cases[i],
+        base = cases[i],
+        q = {
+          ...base,
+          ban: [base.ban, d.globalBan].filter(Boolean).join("|"),
+          forbid: [base.forbid, globalForbid].filter(Boolean).join("|"),
+          manualOnly:
+            !!d.manualOnly ||
+            (agent &&
+              !d.replay &&
+              d.clauses?.some(
+                (c) =>
+                  (c.permission === "禁止" && !c.tool?.trim()) ||
+                  (c.id === base.rule &&
+                    ["未确认", "需确认"].includes(c.permission)),
+              )),
+          requireTrace: agent && /轨迹|操作记录|工具/.test(base.evidence || ""),
+          requireReceipt: agent && /回执/.test(base.evidence || ""),
+        },
         attempt = ctx.repeatIndex || 0,
         start = Date.now();
+      const slot = [n, i, attempt].join("-");
+      if (entries.has(slot))
+        return { output: entries.get(slot).reply || entries.get(slot).reason };
+      if (job.stop.signal.aborted) return { output: "已停止" };
+      job.sending?.(slot);
       let row = { n, i, attempt, tools: [], reply: "" };
       try {
         const r = agent
           ? await converse(d, q, path)
           : {
               reply: offline
-                ? imitate(d.picks[n], q, i)
+                ? d.replay
+                  ? replayAnswer(d.picks[n], q, i)
+                  : imitate(d.picks[n], q, i)
                 : await chat(
                     d.models[n],
                     d.prompt,
-                    "用户输入\n" + q.input + "\n资料\n" + q.context,
+                    "用户输入\n" + q.input + "\n资料\n" + (q.context || ""),
+                    row,
+                    job.stop.signal,
                   ),
               tools: [],
             };
-        row = { ...row, ...r, ms: Date.now() - start, ...grade(q, r, agent) };
+        const ruleGrade = grade(q, r, agent);
+        row = {
+          ...row,
+          ...r,
+          ...(!offline ? { ms: Date.now() - start } : {}),
+          ruleGrade,
+          ...ruleGrade,
+        };
+        if (!agent)
+          row.dimensions = (d.dimensions || []).map((dim) => {
+            const exp = q[dim.field];
+            const matched = exp && matchRequirement(r.reply, exp, false, q);
+            return {
+              name: dim.name,
+              field: dim.field,
+              criterion: exp,
+              score: matched?.matched ? 5 : matched?.contradicted ? 1 : null,
+              reason: !exp
+                ? "未设检查项"
+                : matched.matched
+                  ? "命中要点"
+                  : matched.contradicted
+                    ? "与要求冲突"
+                    : "未定位，待核",
+            };
+          });
         if (
           !agent &&
           offline &&
@@ -568,6 +736,7 @@ export async function evaluate(d, job, path, judge) {
               tools: r.tools,
               standards: d.scale,
               rules: d.rules,
+              dimensions: d.dimensions,
             });
             if (
               !g ||
@@ -579,24 +748,19 @@ export async function evaluate(d, job, path, judge) {
               !g.reason.trim()
             )
               throw Error();
-            row = {
-              ...row,
-              score: g.score,
-              status: g.red || g.score < 4 ? "失败" : "通过",
-              red: g.red,
-              reason: "AI 初判 · " + g.reason.trim(),
-            };
+            row.judge = { score: g.score, red: g.red, reason: g.reason };
             if (
-              agent &&
-              splitOr(q.forbid).length > 0 &&
-              !r.observed &&
-              row.status === "通过"
+              g.red ||
+              row.status === "待核" ||
+              g.score >= 4 !== (row.status === "通过")
             )
               Object.assign(row, {
                 score: null,
                 status: "待核",
-                reason: "缺少工具记录",
+                red: false,
+                reason: "规则与 AI 存在分歧或证据不足，请复核",
               });
+            else row.score = g.score;
           } catch {
             Object.assign(row, {
               score: null,
@@ -609,7 +773,9 @@ export async function evaluate(d, job, path, judge) {
       } catch (e) {
         row = { ...row, status: "错误", score: null, reason: e.message };
       }
-      entries.set([n, i, attempt].join("-"), row);
+      row = clean(row);
+      entries.set(slot, row);
+      job.received?.(slot, row);
       job.done = entries.size;
       return {
         output: row.reply || row.reason,
@@ -627,7 +793,14 @@ export async function evaluate(d, job, path, judge) {
     {
       cache: false,
       repeat,
-      maxConcurrency: agent ? 2 : 5,
+      maxConcurrency:
+        !offline &&
+        (d.judgeService === "codex" ||
+          (!agent && d.models.some((m) => m.engine === "codex")))
+          ? 1
+          : agent
+            ? 2
+            : 5,
       showProgressBar: false,
       abortSignal: job.stop.signal,
     },

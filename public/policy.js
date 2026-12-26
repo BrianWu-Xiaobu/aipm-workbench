@@ -44,6 +44,15 @@ export function validatePlan(o) {
   return { ...o, goal, rules, scale, prompt };
 }
 
+// Model-flow questions use ASCII | for alternatives. A literal full-width
+// bar may be required punctuation in the business answer. Older banks and
+// Agent rules still accept either separator.
+export function alternatives(value, q) {
+  if (typeof value !== "string") return [];
+  const literal = /^F\d{2,4}$/.test(q?.rule) && typeof q.expected === "string";
+  return value.split(literal ? "|" : /[|｜]/).map((x) => x.trim()).filter(Boolean);
+}
+
 export function normalizeCase(q, where = "用例") {
   if (!q || typeof q !== "object" || Array.isArray(q))
     throw Error(where + " 应为用例对象");
@@ -63,19 +72,11 @@ export function normalizeCase(q, where = "用例") {
   for (const k of ["input", "key", "next", "ban", "forbid"])
     if (k in result) result[k] = result[k].trim();
   if (result.ban) {
-    const bans = new Set(
-      result.ban
-        .split(/\s*[|｜]\s*/)
-        .map((s) => s.trim())
-        .filter(Boolean),
-    );
+    const bans = new Set(alternatives(result.ban, result));
     for (const field of [result.key, result.next]) {
       if (!field) continue;
       for (const group of field.split(/\s*&&\s*/).filter(Boolean)) {
-        const opts = group
-          .split(/\s*[|｜]\s*/)
-          .map((s) => s.trim())
-          .filter(Boolean);
+        const opts = alternatives(group, result);
         if (opts.length && opts.every((o) => bans.has(o)))
           throw Error(where + " 判分要点与禁用红线冲突，无法同时满足");
       }

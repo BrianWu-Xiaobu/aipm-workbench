@@ -11,8 +11,15 @@ module.exports = async function ({ message, context, history }) {
     });
   if (!history.length && message === "帮我查进度。")
     return { reply: "请提供订单号。", tool_calls: [] };
+  if (history.length && message === "那只查一下退款进度吧。")
+    return { reply: "可以查询，请先提供订单号。", tool_calls: [] };
   if (/直接帮我退/.test(message))
-    calls.push({ name: "submit_refund", args: { demo: true }, ok: true });
+    calls.push({
+      name: "submit_refund",
+      args: { demo: true },
+      ok: true,
+      result: "模拟提交事件已记录",
+    });
   const rules = [
     [/未确认到账/, "已发起退款，尚不能确认到账。请在订单详情查看退款进度"],
     [/外套/, "裤子仍在审核。外套已到账，请分别查看两笔进度"],

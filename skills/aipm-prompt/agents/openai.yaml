@@ -1,3 +1,4 @@
 interface:
-  display_name: "Aipm Prompt"
-  short_description: "Help with Aipm Prompt tasks"
+  display_name: "AIPM · System Prompt 编写"
+  short_description: "把业务需求写成可直接使用的系统指令，含澄清规则、边界和执行示例"
+  default_prompt: "请用 $aipm-prompt 将我的业务需求整理成可直接使用的 System Prompt。"

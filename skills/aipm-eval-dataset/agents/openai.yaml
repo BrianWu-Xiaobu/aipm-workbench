@@ -1,3 +1,4 @@
 interface:
-  display_name: "Aipm Eval Dataset"
-  short_description: "Generate balanced, conflict-checked evaluation test datasets"
+  display_name: "模型测评 · 生成测试题集"
+  short_description: "按已确认流程分批设计四类不重复的单轮业务测试题和参考答案"
+  default_prompt: "请用 $aipm-eval-dataset 根据已确认的流程和已有题目，生成本批测试题。"

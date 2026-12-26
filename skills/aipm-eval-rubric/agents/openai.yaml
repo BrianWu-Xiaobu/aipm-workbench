@@ -1,3 +1,4 @@
 interface:
-  display_name: "Aipm Eval Rubric"
-  short_description: "Formulate and self-check 5-level evaluation rubrics and red lines"
+  display_name: "模型测评 · 制定评分标准"
+  short_description: "从完成的测试题集提炼五档或二元标准和每项业务判断的核查证据"
+  default_prompt: "请用 $aipm-eval-rubric 根据题库制定评分标准，附逐分支验收依据。"

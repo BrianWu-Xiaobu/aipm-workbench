@@ -1,0 +1,476 @@
+.writing {
+  max-width: 1120px;
+  margin: auto;
+  --accent: #2554cd;
+  --tint: #eff4ff;
+}
+.k0 .writing {
+  --accent: #096b60;
+  --tint: #e5f6f2;
+}
+.wsteps,
+.wtabs {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  margin: 26px auto;
+  color: #65748a;
+  font-size: 13px;
+}
+.wsteps span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.wsteps span + span:before {
+  content: "";
+  width: clamp(14px, 4vw, 64px);
+  height: 1px;
+  background: #cdd7e6;
+  margin-right: 10px;
+}
+.wsteps b {
+  display: grid;
+  place-items: center;
+  width: 23px;
+  height: 23px;
+  font-size: 12px;
+  border: 1px solid #d1dbe5;
+  border-radius: 100%;
+}
+.wsteps .current,
+.wsteps .past {
+  color: var(--accent);
+  font-weight: 600;
+}
+.wsteps .current b {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+.wlayout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(245px, 28%);
+  align-items: start;
+  gap: 30px;
+  margin: 32px auto;
+}
+.wlayout.single {
+  display: block;
+  max-width: 800px;
+  margin: clamp(40px, 7vh, 100px) auto;
+}
+.wpage {
+  background: white;
+  border: 1px solid #dfe6ed;
+  border-radius: 18px;
+  padding: clamp(20px, 3vw, 40px);
+  box-shadow: 0 8px 30px #14366808;
+}
+.single .wpage {
+  padding: 0;
+  background: none;
+  border: none;
+  box-shadow: none;
+}
+.wpage > h2 {
+  font-size: clamp(23px, 2.1vw, 30px);
+  letter-spacing: -0.6px;
+  line-height: 1.5;
+  margin: 0 0 8px;
+}
+.ask .wpage > h2 {
+  font-size: clamp(20px, 1.72vw, 24px);
+}
+.single .wpage > h2 {
+  font-size: clamp(28px, 2.7vw, 38px);
+  letter-spacing: -1px;
+}
+.wpage > .hint {
+  font-size: 15px;
+  margin: 5px 0 24px;
+  line-height: 1.8;
+}
+.wpage .field span {
+  font-size: 14px;
+  font-weight: 600;
+}
+.wcompose {
+  border: 1px solid #c7d2e2;
+  border-radius: 16px;
+  padding: 16px 18px;
+  background: white;
+  box-shadow: 0 12px 28px #13295808;
+  margin: 18px 0 12px;
+}
+.wcompose:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--tint);
+}
+.wcompose .field {
+  margin: 0 0 14px;
+}
+.wcompose textarea {
+  font-size: 16px;
+  line-height: 1.8;
+  border: 0;
+  outline: 0;
+  box-shadow: none;
+  padding: 4px;
+  min-height: 120px;
+}
+.wcompose .between {
+  border-top: 1px solid #edf0f5;
+  padding-top: 14px;
+}
+.writing .primary {
+  min-height: 42px;
+  padding: 10px 20px;
+  font-weight: 600;
+}
+.writing small {
+  color: var(--mut);
+  font-size: 13px;
+}
+.writing .between {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.writing .between:has([data-do="settings"]) {
+  margin: 14px 0 0;
+}
+.writing [data-do="settings"] {
+  color: var(--accent);
+}
+.wrail {
+  padding: 14px 0;
+}
+.wrail h3 {
+  font-size: 17px;
+  margin: 0 0 12px;
+}
+.wrail details {
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  padding: 0;
+  margin-top: 20px;
+}
+.wdim {
+  display: flex;
+  justify-content: space-between;
+  padding: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.wdim.next {
+  background: var(--tint);
+  font-weight: 600;
+  border-radius: 8px;
+  color: var(--accent);
+}
+.wdim.next small {
+  color: inherit;
+}
+.wlog {
+  max-height: 54vh;
+  overflow: auto;
+}
+.wlog p {
+  font-size: 13px;
+  color: var(--mut);
+  white-space: pre-wrap;
+  margin: 10px 0 16px;
+}
+.wlog b {
+  display: block;
+  color: var(--ink);
+  margin: 0 0 3px;
+}
+.wchoices {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.wchoices button,
+.woption {
+  color: var(--accent);
+  text-align: left;
+  white-space: normal;
+  height: auto;
+}
+.wconfirm {
+  position: sticky;
+  bottom: 0;
+  background: white;
+  border-top: 1px solid var(--line);
+  padding: 14px 0;
+  z-index: 1;
+}
+.wquery,
+.wissues .line {
+  border-top: 1px solid var(--line);
+  padding: 16px 0;
+}
+.wquery .field {
+  margin: 8px 0;
+}
+.woption,
+.wrail [data-do="resumeWrite"] {
+  margin-top: 12px;
+}
+.wpage .prose {
+  white-space: normal;
+  overflow-x: auto;
+  font-size: 15px;
+  line-height: 1.85;
+}
+.wpage .prose h1 {
+  font-size: 24px;
+}
+.wpage .prose h2 {
+  font-size: 19px;
+  margin: 26px 0 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.wpage .prose table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 14px;
+}
+.wpage .prose th,
+.wpage .prose td {
+  text-align: left;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+}
+.wpage .prose th {
+  background: var(--tint);
+}
+.wpage .prose td:not(:nth-child(2)) {
+  width: 6em;
+}
+.wpage textarea[data-k="body"] {
+  min-height: 48vh;
+  line-height: 1.85;
+  font-size: 15px;
+  padding: 16px;
+}
+@media (max-width: 950px) {
+  .wlayout {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
+  .wrail {
+    padding: 12px;
+  }
+  .wlayout.single {
+    margin: 36px auto;
+  }
+}
+@media (max-width: 600px) {
+  .wsteps,
+  .wtabs {
+    gap: 6px;
+    font-size: 12px;
+    justify-content: space-between;
+    margin: 16px auto;
+  }
+  .wsteps span + span:before {
+    display: none;
+  }
+  .wsteps b {
+    width: 18px;
+    height: 18px;
+    font-size: 11px;
+  }
+  .wsteps span {
+    gap: 3px;
+  }
+  .wtabs button,
+  .writing .primary {
+    font-size: 13px;
+    padding: 8px 11px;
+  }
+  .wcompose {
+    padding: 12px;
+  }
+  .wpage {
+    padding: 16px;
+  }
+  .wlayout {
+    margin: 20px auto;
+  }
+  .writing small {
+    font-size: 12px;
+  }
+  .wconfirm button {
+    padding: 6px;
+  }
+}
+
+/* PRD sessions only. Native controls keep keyboard selection and custom text independent. */
+.k1 .writing {
+  .wpage > h3,
+  .wrail > h3:not(:first-child) {
+    margin-top: 22px;
+  }
+  .wrail .row {
+    margin-top: 14px;
+  }
+  .prd-edition {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-weight: 500;
+    margin: 14px 0;
+  }
+  .prd-edition select {
+    min-width: 130px;
+  }
+  .prd-count {
+    margin: -6px 0 18px;
+    font-size: 13px;
+    color: var(--accent);
+  }
+  .prd-option {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 12px 15px;
+    margin-bottom: 10px;
+    line-height: 1.75;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    cursor: pointer;
+  }
+  .prd-option:is(:hover, :focus-within) {
+    border-color: #99b3ed;
+  }
+  .prd-option:has(:checked) {
+    background: var(--tint);
+    border-color: var(--accent);
+  }
+  .prd-option input {
+    margin: 4px 0 0;
+    width: 16px;
+    height: 16px;
+    flex: none;
+    accent-color: var(--accent);
+  }
+  .prd-option small {
+    display: block;
+    margin-top: 3px;
+  }
+  .prd-item {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px;
+    font-size: 13px;
+    text-align: left;
+    font-weight: 400;
+    background: none;
+    border-color: transparent;
+  }
+  .prd-item[aria-current] {
+    background: #e6edff;
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .prd-status {
+    flex: none;
+    font-size: 12px;
+  }
+  .prd-facts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(245px, 100%), 1fr));
+    gap: 12px;
+    margin-top: 16px;
+  }
+  .prd-facts .field {
+    margin: 0;
+    align-content: start;
+  }
+  .prd-answer {
+    padding: 12px 0;
+    border-top: 1px solid var(--line);
+  }
+  .prd-answer strong {
+    flex: 1;
+  }
+  .prd-answer .pre {
+    color: var(--mut);
+  }
+  .wconfirm {
+    margin-top: 16px;
+  }
+  .wconfirm .between {
+    margin: 0 0 12px;
+  }
+  .wconfirm .between .hint {
+    flex: 1;
+  }
+  .wconfirm .row {
+    justify-content: flex-end;
+  }
+  .prose {
+    margin-bottom: 0;
+  }
+  .prose td:not(:nth-child(2)) {
+    width: auto;
+  }
+  .prose th {
+    min-width: 5em;
+  }
+  .prose table {
+    margin: 14px 0;
+  }
+  .prose td {
+    vertical-align: top;
+    padding: 9px;
+  }
+  .prose :is(ul, ol) {
+    padding-left: 1.5em;
+  }
+  .prd-compare .two > div {
+    padding: 16px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+  .prd-compare .prose {
+    max-height: 62vh;
+    overflow: auto;
+    min-height: 0;
+  }
+}
+@media (min-width: 951px) {
+  .k1 .writing .wrail {
+    position: sticky;
+    top: 10px;
+    max-height: calc(100dvh - 20px);
+    overflow: auto;
+    padding-inline: 4px;
+  }
+}
+@media (max-width: 950px) {
+  .k1 .writing.brief .wrail {
+    grid-row: 1;
+  }
+}
+@media (max-width: 600px) {
+  .k1 .writing .prd-count {
+    font-size: 12px;
+  }
+  .k1 .writing .prd-compare .two {
+    grid-template-columns: 1fr;
+  }
+  .k1 .writing .wsteps b {
+    display: none;
+  }
+  .k1 .writing .wconfirm {
+    position: static;
+  }
+}

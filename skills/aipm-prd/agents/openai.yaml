@@ -1,3 +1,3 @@
 interface:
-  display_name: "Aipm Prd"
-  short_description: "Help with Aipm Prd tasks and workflows"
+  display_name: "AIPM · 编写 PRD"
+  short_description: "从业务材料梳理关键问题，核对后生成精简版或标准版 PRD"

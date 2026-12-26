@@ -1,0 +1,4 @@
+interface:
+  display_name: "模型测评 · 拆解业务流程"
+  short_description: "从业务材料中拆出可测分支、定位原文，供产品经理核对缺口和指令"
+  default_prompt: "请用 $aipm-eval-flow 拆解这份 PRD，标出原文依据与待确认项。"
